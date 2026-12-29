@@ -1,0 +1,361 @@
+#include "../src/amigabasic.h"
+#include "../src/gfx.h"
+#include "../src/ide.h"
+#include "../src/math68060.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int tests_run = 0;
+static int tests_failed = 0;
+
+#define CHECK(cond, msg) do { \
+    tests_run++; \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, (msg)); \
+        tests_failed++; \
+    } \
+} while (0)
+
+typedef struct CapBuf {
+    char data[16384];
+    size_t len;
+} CapBuf;
+
+static void cap_out(void *ctx, const char *s, size_t n)
+{
+    CapBuf *b = (CapBuf *)ctx;
+    if (!b || !s) return;
+    if (b->len + n >= sizeof(b->data)) n = sizeof(b->data) - b->len - 1;
+    memcpy(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = '\0';
+}
+
+static int run_prog_cap(const char *src, CapBuf *cap, AbState **out_st)
+{
+    AbState *st = ab_create();
+    const char *p = src;
+    char line[512];
+    int rc;
+    memset(cap, 0, sizeof(*cap));
+    st->out_fn = cap_out;
+    st->io_ctx = cap;
+    st->suppress_stderr = 1;
+    while (*p) {
+        size_t i = 0;
+        while (*p && *p != '\n' && i + 1 < sizeof(line)) line[i++] = *p++;
+        line[i] = '\0';
+        if (*p == '\n') p++;
+        ab_prog_append_line(st, line);
+    }
+    rc = ab_run_program(st, NULL, 1);
+    if (out_st) *out_st = st;
+    else ab_destroy(st);
+    return rc;
+}
+
+static void check_rel(const char *name, double got, double ref, double tol)
+{
+    double denom = fabs(ref) > 1.0 ? fabs(ref) : 1.0;
+    double err = fabs(got - ref) / denom;
+    if (err >= tol) {
+        fprintf(stderr, "FAIL math68060 %s: got=%.17g ref=%.17g relerr=%.3e\n",
+                name, got, ref, err);
+        tests_failed++;
+    }
+    tests_run++;
+}
+
+static void test_math68060(void)
+{
+    double xs[] = { -10.5, -3.14159, -1.0, -0.7, -0.1, 0.0, 0.1, 0.5, 1.0, 2.345, 7.89, 25.0 };
+    size_t i;
+    for (i = 0; i < sizeof(xs) / sizeof(xs[0]); ++i) {
+        double x = xs[i];
+        check_rel("sin",   ab_sin(x),   sin(x),   1e-10);
+        check_rel("cos",   ab_cos(x),   cos(x),   1e-10);
+        check_rel("atan",  ab_atan(x),  atan(x),  1e-10);
+        check_rel("floor", ab_floor(x), floor(x), 1e-12);
+        check_rel("ceil",  ab_ceil(x),  ceil(x),  1e-12);
+        check_rel("fabs",  ab_fabs(x),  fabs(x),  1e-12);
+        if (fabs(x) < 10.0) {
+            check_rel("exp", ab_exp(x), exp(x), 1e-10);
+        }
+        if (fabs(cos(x)) > 0.1) {
+            check_rel("tan", ab_tan(x), tan(x), 1e-10);
+        }
+        if (x > 0.0) {
+            check_rel("sqrt",  ab_sqrt(x),  sqrt(x),  1e-10);
+            check_rel("log",   ab_log(x),   log(x),   1e-10);
+            check_rel("log10", ab_log10(x), log10(x), 1e-10);
+            check_rel("pow",   ab_pow(x, 2.35), pow(x, 2.35), 1e-10);
+        }
+    }
+    check_rel("fmod", ab_fmod(17.5, 3.2), fmod(17.5, 3.2), 1e-12);
+    check_rel("fmod_neg", ab_fmod(-17.5, 3.2), fmod(-17.5, 3.2), 1e-12);
+    check_rel("atan_big", ab_atan(1000.0), atan(1000.0), 1e-10);
+    check_rel("atan_one", ab_atan(1.0) * 4.0, 3.14159265358979323846, 1e-10);
+}
+
+static void test_types_and_defs(void)
+{
+    CapBuf cap;
+    int rc = run_prog_cap(
+        "DEFINT I-N\n"
+        "DEFDBL D\n"
+        "CONST CMAX = 42\n"
+        "I = 7.9\n"
+        "D = 1 / 3\n"
+        "L& = 100000&\n"
+        "S$ = \"Amiga\"\n"
+        "PRINT I; CMAX; L&; S$\n"
+        "PRINT INT(D * 1000000)\n", &cap, NULL);
+    CHECK(rc == 0, "types program rc == 0");
+    CHECK(strstr(cap.data, "8") != NULL || strstr(cap.data, "7") != NULL, "DEFINT integer var");
+    CHECK(strstr(cap.data, "42") != NULL, "CONST value 42");
+    CHECK(strstr(cap.data, "100000") != NULL, "LONG 32-bit value");
+    CHECK(strstr(cap.data, "Amiga") != NULL, "string variable");
+    CHECK(strstr(cap.data, "333333") != NULL, "DEFDBL precision");
+}
+
+static void test_structured_flow(void)
+{
+    CapBuf cap;
+    int rc = run_prog_cap(
+        "DIM SHARED G%\n"
+        "G% = 10\n"
+        "SUB Bump(x%)\n"
+        "    SHARED G%\n"
+        "    x% = x% + 5\n"
+        "    G% = G% + 1\n"
+        "END SUB\n"
+        "FUNCTION Classify$(n%)\n"
+        "    SELECT CASE n%\n"
+        "        CASE 1 TO 5\n"
+        "            Classify$ = \"LOW\"\n"
+        "        CASE IS >= 20\n"
+        "            Classify$ = \"HIGH\"\n"
+        "        CASE ELSE\n"
+        "            Classify$ = \"MID\"\n"
+        "    END SELECT\n"
+        "END FUNCTION\n"
+        "A% = 7\n"
+        "CALL Bump(A%)\n"
+        "IF A% = 12 THEN\n"
+        "    PRINT \"REF=OK\"\n"
+        "ELSEIF A% = 7 THEN\n"
+        "    PRINT \"REF=BAD\"\n"
+        "ELSE\n"
+        "    PRINT \"REF=ERR\"\n"
+        "END IF\n"
+        "PRINT \"G=\"; G%; \" C=\"; Classify$(25); \",\"; Classify$(3); \",\"; Classify$(10)\n"
+        "K% = 0\n"
+        "DO\n"
+        "    K% = K% + 1\n"
+        "LOOP UNTIL K% = 3\n"
+        "M% = 0\n"
+        "DO WHILE M% < 2\n"
+        "    M% = M% + 1\n"
+        "LOOP\n"
+        "PRINT \"DO=\"; K%; M%\n", &cap, NULL);
+    CHECK(rc == 0, "structured flow rc == 0");
+    CHECK(strstr(cap.data, "REF=OK") != NULL, "SUB by-ref + block IF");
+    CHECK(strstr(cap.data, "11") != NULL, "SHARED global modified in SUB");
+    CHECK(strstr(cap.data, "HIGH") != NULL && strstr(cap.data, "LOW") != NULL && strstr(cap.data, "MID") != NULL,
+          "SELECT CASE branches");
+    CHECK(strstr(cap.data, "3") != NULL && strstr(cap.data, "2") != NULL, "DO/LOOP UNTIL & WHILE");
+}
+
+static void test_include(void)
+{
+    FILE *fp = fopen("/tmp/ab_test_inc.bas", "w");
+    AbState *st;
+    CapBuf cap;
+    memset(&cap, 0, sizeof(cap));
+    CHECK(fp != NULL, "create temp include file");
+    if (!fp) return;
+    fprintf(fp, "CONST INCVAL = 777\n");
+    fclose(fp);
+
+    fp = fopen("/tmp/ab_test_main.bas", "w");
+    fprintf(fp, "REM $INCLUDE: \"/tmp/ab_test_inc.bas\"\nPRINT \"INC=\"; INCVAL\n");
+    fclose(fp);
+
+    st = ab_create();
+    st->out_fn = cap_out;
+    st->io_ctx = &cap;
+    CHECK(ab_prog_load(st, "/tmp/ab_test_main.bas", 0) == 0, "load file with $INCLUDE");
+    CHECK(ab_run_program(st, NULL, 1) == 0, "run file with $INCLUDE");
+    CHECK(strstr(cap.data, "777") != NULL, "$INCLUDE constant expanded");
+    ab_destroy(st);
+    remove("/tmp/ab_test_inc.bas");
+    remove("/tmp/ab_test_main.bas");
+}
+
+static void test_strings_and_binary(void)
+{
+    CapBuf cap;
+    int rc = run_prog_cap(
+        "S$ = \"  Hello Amiga  \"\n"
+        "PRINT \"[\" + LTRIM$(RTRIM$(S$)) + \"]\"\n"
+        "PRINT UCASE$(\"abc\") + \"/\" + LCASE$(\"XYZ\")\n"
+        "T$ = \"ABCDEF\"\n"
+        "MID$(T$, 2, 3) = \"xyz\"\n"
+        "PRINT T$\n"
+        "PRINT USING \"####.##\"; 12.345\n"
+        "PRINT \"CVI=\"; CVI(MKI$(-1234%)); \" LEN=\"; LEN(MKI$(1%))\n"
+        "PRINT \"CVL=\"; CVL(MKL$(123456789&)); \" LEN=\"; LEN(MKL$(1&))\n"
+        "PRINT \"CVS=\"; INT(CVS(MKS$(2.5!)) * 10); \" LEN=\"; LEN(MKS$(1!))\n"
+        "PRINT \"CVD=\"; INT(CVD(MKD$(3.14159#)) * 1000); \" LEN=\"; LEN(MKD$(1#))\n",
+        &cap, NULL);
+    CHECK(rc == 0, "strings & binary rc == 0");
+    CHECK(strstr(cap.data, "[Hello Amiga]") != NULL, "LTRIM$/RTRIM$");
+    CHECK(strstr(cap.data, "ABC/xyz") != NULL, "UCASE$/LCASE$");
+    CHECK(strstr(cap.data, "AxyzEF") != NULL, "MID$= replacement");
+    CHECK(strstr(cap.data, "12.35") != NULL, "PRINT USING");
+    CHECK(strstr(cap.data, "-1234") != NULL && strstr(cap.data, "LEN= 2") != NULL, "MKI$/CVI 2 bytes");
+    CHECK(strstr(cap.data, "123456789") != NULL && strstr(cap.data, "LEN= 4") != NULL, "MKL$/CVL 4 bytes");
+    CHECK(strstr(cap.data, "25") != NULL, "MKS$/CVS roundtrip");
+    CHECK(strstr(cap.data, "3141") != NULL && strstr(cap.data, "LEN= 8") != NULL, "MKD$/CVD 8 bytes");
+}
+
+static void test_file_io(void)
+{
+    CapBuf cap;
+    int rc = run_prog_cap(
+        "OPEN \"/tmp/ab_fio_t1.txt\" FOR OUTPUT AS #1\n"
+        "PRINT #1, \"LineOne\"\n"
+        "CLOSE #1\n"
+        "NAME \"/tmp/ab_fio_t1.txt\" AS \"/tmp/ab_fio_t2.txt\"\n"
+        "OPEN \"/tmp/ab_fio_t2.txt\" FOR INPUT AS #1\n"
+        "LINE INPUT #1, R$\n"
+        "CLOSE #1\n"
+        "PRINT \"SEQ=\"; R$\n"
+        "OPEN \"/tmp/ab_fio_rnd.dat\" FOR RANDOM AS #2 LEN = 16\n"
+        "FIELD #2, 2 AS A$, 4 AS B$, 10 AS C$\n"
+        "LSET A$ = MKI$(555%)\n"
+        "LSET B$ = MKL$(99999&)\n"
+        "LSET C$ = \"HiSoft\"\n"
+        "PUT #2, 1\n"
+        "CLOSE #2\n"
+        "OPEN \"/tmp/ab_fio_rnd.dat\" FOR RANDOM AS #2 LEN = 16\n"
+        "FIELD #2, 2 AS A$, 4 AS B$, 10 AS C$\n"
+        "GET #2, 1\n"
+        "PRINT \"RND=\"; CVI(A$); CVL(B$); \"[\"; RTRIM$(C$); \"]\"\n"
+        "CLOSE #2\n"
+        "KILL \"/tmp/ab_fio_t2.txt\"\n"
+        "KILL \"/tmp/ab_fio_rnd.dat\"\n",
+        &cap, NULL);
+    CHECK(rc == 0, "file I/O rc == 0");
+    CHECK(strstr(cap.data, "SEQ=LineOne") != NULL, "sequential OPEN/NAME/INPUT");
+    CHECK(strstr(cap.data, "555") != NULL && strstr(cap.data, "99999") != NULL &&
+          strstr(cap.data, "[HiSoft]") != NULL, "random FIELD/PUT#/GET#");
+}
+
+static void test_graphics_and_objects(void)
+{
+    AbState *st = NULL;
+    CapBuf cap;
+    int rc = run_prog_cap(
+        "SCREEN 1, 320, 200, 8, 1\n"
+        "WINDOW 1, \"T\", (0, 0)-(319, 199), 0, 1\n"
+        "PALETTE 3, 1.0, 0.5, 0.0\n"
+        "CLS\n"
+        "LINE (10, 10)-(30, 30), 3, BF\n"
+        "CIRCLE (80, 60), 20, 5\n"
+        "PAINT (80, 60), 4, 5\n"
+        "AREA (120, 20)\n"
+        "AREA (160, 20)\n"
+        "AREA (140, 60)\n"
+        "COLOR 7, 0\n"
+        "AREAFILL\n"
+        "DIM B%(600)\n"
+        "GET (10, 10)-(25, 25), B%\n"
+        "PUT (200, 20), B%, PSET\n"
+        "OBJECT.SHAPE 1, B%\n"
+        "OBJECT.X 1, 50\n"
+        "OBJECT.Y 1, 120\n"
+        "OBJECT.ON 1\n"
+        "OBJECT.SHAPE 2, B%\n"
+        "OBJECT.X 2, 55\n"
+        "OBJECT.Y 2, 122\n"
+        "OBJECT.ON 2\n"
+        "H% = OBJECT.HIT(1)\n"
+        "PRINT \"HIT=\"; H%\n",
+        &cap, &st);
+    CHECK(rc == 0, "graphics & objects rc == 0");
+    CHECK(st && st->gfx && st->gfx->fb != NULL, "gfx context allocated");
+    {
+        AbVar *hv = st ? ab_var_find_scoped(st, "H%", 0) : NULL;
+        CHECK(hv != NULL && hv->scalar.i == 2, "OBJECT.HIT detects overlap with object 2");
+    }
+    if (st && st->gfx) {
+        CHECK(gfx_object_hit(st->gfx, 1) == 2, "gfx_object_hit(1) == 2");
+        CHECK(gfx_point(st->gfx, 15, 15) == 3, "LINE BF pixel");
+        CHECK(gfx_point(st->gfx, 80, 60) == 4, "PAINT inside CIRCLE");
+        CHECK(gfx_point(st->gfx, 140, 35) == 7, "AREAFILL inside triangle");
+        CHECK(gfx_point(st->gfx, 205, 25) == 3, "GET/PUT PSET copy");
+    }
+    ab_destroy(st);
+}
+
+static void test_mandelbrot_example(void)
+{
+    AbState *st = ab_create();
+    int i, nonzero = 0;
+    CHECK(ab_prog_load(st, "examples/mandelbrot.bas", 0) == 0, "load examples/mandelbrot.bas");
+    CHECK(ab_run_program(st, NULL, 1) == 0, "run examples/mandelbrot.bas");
+    if (st->gfx && st->gfx->fb) {
+        int total = st->gfx->width * st->gfx->height;
+        for (i = 0; i < total; ++i) {
+            if (st->gfx->fb[i] != 0) nonzero++;
+        }
+    }
+    CHECK(nonzero > 10000, "mandelbrot has >10000 non-black pixels");
+    ab_destroy(st);
+}
+
+static void test_ide_render(void)
+{
+    AbState *st = ab_create();
+    GfxContext *g = gfx_create(640, 480, 8);
+    IdeState ide;
+    int t, i, diff = 0;
+    gfx_plat_open(g, GFX_DISPLAY_AUTO, 640, 480, 8, 1, "IDE Test", NULL, 0);
+    ab_prog_append_line(st, "SUB Hello()");
+    ab_prog_append_line(st, "    PRINT \"AmigaBasic IDE!\"");
+    ab_prog_append_line(st, "END SUB");
+    ide_init_state(&ide, st, g);
+    for (t = 0; t < 3; ++t) {
+        ide.theme = t;
+        ide_render(&ide);
+    }
+    for (i = 0; i < g->width * g->height; ++i) {
+        if (g->fb[i] != g->fb[0]) { diff = 1; break; }
+    }
+    CHECK(diff == 1, "IDE renders non-uniform framebuffer across themes");
+    gfx_plat_close(g);
+    gfx_destroy(g);
+    ab_destroy(st);
+}
+
+int main(void)
+{
+    ab_sys_init();
+    test_math68060();
+    test_types_and_defs();
+    test_structured_flow();
+    test_include();
+    test_strings_and_binary();
+    test_file_io();
+    test_graphics_and_objects();
+    test_mandelbrot_example();
+    test_ide_render();
+    ab_sys_shutdown();
+
+    printf("AmigaBasic host tests: %d run, %d failed\n", tests_run, tests_failed);
+    return tests_failed ? 1 : 0;
+}

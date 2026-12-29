@@ -1,0 +1,144 @@
+AmigaBasic 1.0 (Amiga 68060 RTG/AGA) - Build and Verification Record
+====================================================================
+
+Date: 2026-12-29 UTC
+
+Target
+------
+AmigaOS 3.1+ (Motorola 68060 + hardware FPU).
+Microsoft AmigaBASIC (1985) + HiSoft BASIC Professional structured extensions.
+Supports CyberGraphX v40+ RTG screens and native AGA chipset screens.
+AUTO mode (default) prefers RTG when cybergraphics.library v40+ is present
+and falls back to AGA otherwise.
+
+Toolchain and Build Flags
+-------------------------
+Cross-compiler: amigadev/crosstools:m68k-amigaos
+  m68k-amigaos-gcc (AmigaDev 16.2-rc29-26-g9d07b94df) 16.2.1b 20261010182711
+Flags:
+  -m68060 -m68881 -O2 -std=c99 -Wall -Wextra -fno-strict-aliasing
+  -fno-builtin-sin -fno-builtin-cos -fno-builtin-tan
+  -fno-builtin-atan -fno-builtin-exp -fno-builtin-log
+  -fno-builtin-log10 -fno-builtin-pow
+  -D__AMIGA__ -noixemul -lm
+Host compiler: gcc (Ubuntu 24.04) -std=c99 -O2 -Wall -Wextra -fno-strict-aliasing -D_DEFAULT_SOURCE -lm
+Runtime test emulator: amitools 0.11.0 (vamos + hunktool) with machine68k 0.5.3
+
+Both host and Amiga 68060 builds completed with ZERO errors and ZERO warnings.
+
+Binary Identities (SHA-256)
+---------------------------
+45697cb979d7d4d0c9ea6a8ba3954492403b3aa4b2aa998f90c6424b4bc50e28  build/amiga/AmigaBasic (170K)
+661602ec55c7c297dd005136f3461704f74723acd904d18f3854d888e255dd0f  build/amiga/AmigaBasic.info (1.1K)
+
+Static Binary Verification
+--------------------------
+- `file build/amiga/AmigaBasic`:
+    AmigaOS loadseg()ble executable/binary
+- `hunktool info build/amiga/AmigaBasic`:
+    TYPE_LOADSEG
+    #000 CODE size 0002559c
+    #001 DATA size 000003a4
+    #002 BSS  size 0000029c
+- Embedded cookies & library strings verified:
+    $VER: AmigaBasic 1.0 (29.12.2026) Amiga 68060 RTG/AGA
+    $STACK:262144
+    cybergraphics.library
+    gadtools.library
+    RTG requires cybergraphics.library v40 or newer
+- Zero `ixemul` string or dependency present.
+- Disassembly (`m68k-amigaos-objdump -d build/amiga/AmigaBasic`):
+    * 142 basic hardware FPU instructions (`faddd`/`fmuld`/`fdivd`/`fmoved`/`fcmpd`).
+    * 0 trapping 68881 transcendental opcodes (`fsin`, `fcos`, `ftan`, `fatan`,
+      `fetox`, `flogn`, `flog10`, `fsinh`, `fcosh`, `ftanh`).
+    * CyberGraphX LVO call sites confirmed:
+        BestCModeIDTagList -> jsr a6@(-60)  (-0x3c)
+        GetCyberIDAttr     -> jsr a6@(-102) (-0x66)
+        WritePixelArray    -> jsr a6@(-126) (-0x7e)
+
+Host Verification (`make host host-test`)
+-----------------------------------------
+AmigaBasic host tests: 160 run, 0 failed
+Covers: math68060 accuracy (< 1e-10 relative error vs <math.h>), 5 types &
+DEFINT..DEFSTR, CONST, SUB/FUNCTION (by-ref & SHARED), SELECT CASE, DO/LOOP,
+block IF/ELSEIF/END IF, $INCLUDE, strings (UCASE$/LCASE$/LTRIM$/RTRIM$/MID$=/
+PRINT USING), big-endian MKI$/CVI(2), MKL$/CVL(4), MKS$/CVS(4), MKD$/CVD(8),
+sequential & random file I/O (FIELD/LSET/GET#/PUT#/NAME AS/KILL), graphics
+(SCREEN/WINDOW/PALETTE/LINE B/BF/CIRCLE/PAINT/AREA/AREAFILL/GET/PUT/OBJECT.*),
+examples/mandelbrot.bas, and 3-theme IDE render smoke test.
+
+Host CLI example checks (all RC=0):
+- `--version`, `--help`, `--check examples/structured_demo.bas` ("Syntax OK (63 lines)")
+- `examples/hello.bas world 68060`: Arguments (COMMAND$): [world 68060]
+- `examples/structured_demo.bas`: Score 95->A, 82->B, 74->C, 61->D, 91->A, Avg 80.6, DoubleIt(21)=42, DO/LOOP=4
+- `examples/calc_bench.bas`: SIN(PI/6)=0.5, COS(PI/3)=0.5, TAN(PI/4)=0.99999999999997,
+  ATN(1)*4=3.14159265358979, SQR(2)=1.41421356237309, EXP(1)=2.71828182845905,
+  LOG(EXP(2))=2, LOG10(1000)=3, 2^10=1024, Max |sin^2+cos^2-1|=2.70894418008538e-14,
+  ATN sum check=572.403530410057
+- `examples/file_io_demo.bas`: SEQ Amiga68060/42, RND 1234/987654321/3.14159265/[Workbench]
+- `examples/sound_speech.bas`: Phonemes: HEHLOW AXMIY4GAX 68060
+- `examples/bob_objects.bas`: RC=0
+- `--dump /tmp/host_gfx.ppm examples/graphics_demo.bas`: P6 640x256
+- `--dump /tmp/host_man.ppm examples/mandelbrot.bas`: P6 320x200, 192000 bytes, 24 distinct RGB colors
+
+Native m68k Execution (`vamos -C 68040 -m 8192 -s 256`)
+-------------------------------------------------------
+Note: `-s 256` provides a 256 KB CLI stack matching `$STACK:262144` / icon `STACK=262144`.
+With vamos's default small stack, recursive evaluation crashed on `structured_demo.bas`
+and `calc_bench.bas`; with `-s 256`, every test below passed with RC=0 (except the
+expected RC=10 RTG boundary check):
+
+- `-- --version` -> PASS: AmigaBasic 1.0 (29.12.2026) - AmigaOS 3.1+ MC68060/FPU (RTG/AGA)
+- `-- --help` -> PASS
+- `-- examples/hello.bas arg1 arg2` -> PASS: COMMAND$=[arg1 arg2], Free memory: 8133000
+- `-- examples/structured_demo.bas` -> PASS (RC=0, exact match with host)
+- `-- examples/calc_bench.bas` -> PASS (RC=0, ZERO opmode 0A traps!):
+    SIN(PI/6)  = 0.5
+    COS(PI/3)  = 0.5
+    TAN(PI/4)  = 0.99999999999997
+    ATN(1) * 4 = 3.14159265358979
+    SQR(2)     = 1.41421356237309
+    EXP(1)     = 2.71828182845905
+    LOG(EXP(2))= 2
+    LOG10(1000)= 3
+    2 ^ 10     = 1024
+    Max |sin^2+cos^2-1| = 2.70894418008538e-14
+    ATN sum check       = 572.403530410057
+    Elapsed (s)         = 1.12000000000262
+- `-- examples/file_io_demo.bas` -> PASS (RC=0, exact match with host)
+- `-- examples/sound_speech.bas` -> PASS (RC=0, Phonemes: HEHLOW AXMIY4GAX 68060)
+- `-- --aga --dump native_aga.ppm examples/graphics_demo.bas` -> PASS (RC=0):
+    P6 640x256, max=255, bytes=491520, distinct_colors=7
+- `-- --aga --dump native_bob.ppm examples/bob_objects.bas` -> PASS (RC=0):
+    P6 320x200, max=255, bytes=192000, distinct_colors=5
+- `-- --rtg examples/graphics_demo.bas` -> PASS (clean boundary exit, RC=10):
+    AmigaBasic: RTG requires cybergraphics.library v40 or newer
+    Device I/O error in line 2
+- `vamos -C 68020 -m 8192 -s 256 build/amiga/AmigaBasic -- --version`:
+    exec: ERROR: ALERT: code=00068881 (confirms hardware FPU requirement check)
+
+Known Limits and Honest Boundaries
+----------------------------------
+1. Stack size: AmigaOS CLI users should run with `Stack 262144` (the Workbench icon
+   sets `STACK=262144` and the binary embeds `$STACK:262144` and `__stack = 262144`).
+   `vamos` does not honor `$STACK:` cookies automatically, requiring `-s 256`.
+2. `examples/mandelbrot.bas` under `vamos`: Started cleanly and steadily flushed
+   batched `WriteChunkyPixels` + `WaitTOF` frames (every 256 draw ops, ~7-9s per batch
+   under Python `machine68k` emulation), but timed out at 10 minutes before completing
+   all 64,000 pixels (~1.3M interpreted BASIC loop iterations). It completed quickly on
+   the x86-64 host (P6 320x200, 24 distinct RGB colors). Full native runtime completion
+   should be tested on real 68060 hardware or WinUAE/JIT.
+3. Physical 68060 hardware: Tests ran under `vamos -C 68040` (`machine68k` does not
+   expose a 68060 profile). Real 68060 testing is still needed, though `objdump` confirms
+   zero trapping 68881 transcendental instructions remain.
+4. CyberGraphX RTG runtime rendering: `cybergraphics.library` is not present in `vamos`.
+   RTG mode selection and ARGB presentation were statically verified via LVO disassembly;
+   runtime testing requires a CyberGraphX/Picasso96 system or RTG-enabled WinUAE.
+5. Physical AGA bitplanes & GadTools pull-down menus: `vamos` stubs Intuition/graphics
+   calls, so live AGA visual output and interactive IDE menu handling still require
+   testing on real AmigaOS 3.1+ hardware or WinUAE.
+6. Audio/Speech hardware: `ab_sys_beep`, `ab_sys_sound`, and `ab_sys_say` use safe
+   non-blocking stubs on AmigaOS to avoid hangs in environments without Paula
+   `audio.device` / `narrator.device`.
+7. Minor `vamos` warning: `mem_alloc:WARNING: orphan: 0x18 bytes` appears on exit on
+   every invocation including `--version` (standard libnix startup allocation).
