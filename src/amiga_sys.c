@@ -1,14 +1,20 @@
 #ifdef __AMIGA__
 
 #include "amigabasic.h"
+#include "audio.h"
 #include "gfx.h"
 
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <proto/icon.h>
+#include <proto/translator.h>
 #include <dos/dos.h>
 #include <dos/dosextens.h>
+#include <exec/io.h>
 #include <exec/memory.h>
+#include <devices/ahi.h>
+#include <devices/narrator.h>
+#include <libraries/translator.h>
 #include <workbench/startup.h>
 #include <workbench/workbench.h>
 
@@ -16,10 +22,31 @@
 #include <stdlib.h>
 #include <string.h>
 
+struct Library *TranslatorBase = NULL;
+
 /* AmigaDOS version and stack cookies */
 const char amigabasic_ver_cookie[]   = "$VER: AmigaBasic " AB_VERSION " (" AB_DATE ") Amiga 68060 RTG/AGA";
 const char amigabasic_stack_cookie[] = "$STACK:262144";
 unsigned long __stack = 262144;
+
+/* AHI audio state (ahi.device v4+, unit 0) */
+static struct MsgPort    *ahi_mp = NULL;
+static struct AHIRequest *ahi_req = NULL;
+static int ahi_open = 0;
+static int ahi_unavailable = 0;
+
+/* Narrator speech state (narrator.device) & translator.library */
+static struct MsgPort     *narr_mp = NULL;
+static struct narrator_rb *narr_rb = NULL;
+static int narr_open = 0;
+static int narr_unavailable = 0;
+static int narr_pending = 0;
+static char *narr_buf = NULL;
+static int trans_unavailable = 0;
+static UBYTE narr_masks_default[4] = { 3, 5, 10, 12 };
+static UBYTE narr_masks_left[2]    = { 1, 8 };
+static UBYTE narr_masks_right[2]   = { 2, 4 };
+static UBYTE narr_masks_single[1]  = { 3 };
 
 static BPTR orig_dir_lock = 0;
 static int orig_dir_saved = 0;
@@ -38,6 +65,43 @@ void ab_sys_init(void)
 
 void ab_sys_shutdown(void)
 {
+    if (narr_open && narr_rb) {
+        if (narr_pending) {
+            AbortIO((struct IORequest *)narr_rb);
+            WaitIO((struct IORequest *)narr_rb);
+            narr_pending = 0;
+        }
+        CloseDevice((struct IORequest *)narr_rb);
+        narr_open = 0;
+    }
+    if (narr_rb) {
+        DeleteIORequest((struct IORequest *)narr_rb);
+        narr_rb = NULL;
+    }
+    if (narr_mp) {
+        DeleteMsgPort(narr_mp);
+        narr_mp = NULL;
+    }
+    if (narr_buf) {
+        FreeVec(narr_buf);
+        narr_buf = NULL;
+    }
+    if (TranslatorBase) {
+        CloseLibrary(TranslatorBase);
+        TranslatorBase = NULL;
+    }
+    if (ahi_open && ahi_req) {
+        CloseDevice((struct IORequest *)ahi_req);
+        ahi_open = 0;
+    }
+    if (ahi_req) {
+        DeleteIORequest((struct IORequest *)ahi_req);
+        ahi_req = NULL;
+    }
+    if (ahi_mp) {
+        DeleteMsgPort(ahi_mp);
+        ahi_mp = NULL;
+    }
     if (orig_dir_saved && DOSBase && orig_dir_lock) {
         BPTR prev = CurrentDir(orig_dir_lock);
         if (prev) UnLock(prev);
@@ -255,19 +319,242 @@ void ab_sys_close_library(uintptr_t handle)
     if (handle) CloseLibrary((struct Library *)handle);
 }
 
-/* Safe non-blocking stubs avoiding hangs when Paula audio/narrator is absent (e.g. vamos) */
+static int ensure_ahi(void)
+{
+    if (ahi_open) return 1;
+    if (ahi_unavailable) return 0;
+
+    ahi_mp = CreateMsgPort();
+    if (!ahi_mp) {
+        ahi_unavailable = 1;
+        return 0;
+    }
+    ahi_req = (struct AHIRequest *)CreateIORequest(ahi_mp, sizeof(struct AHIRequest));
+    if (!ahi_req) {
+        DeleteMsgPort(ahi_mp);
+        ahi_mp = NULL;
+        ahi_unavailable = 1;
+        return 0;
+    }
+    ahi_req->ahir_Version = 4;
+    if (OpenDevice((CONST_STRPTR)AHINAME, AHI_DEFAULT_UNIT,
+                   (struct IORequest *)ahi_req, 0L) != 0) {
+        DeleteIORequest((struct IORequest *)ahi_req);
+        ahi_req = NULL;
+        DeleteMsgPort(ahi_mp);
+        ahi_mp = NULL;
+        ahi_unavailable = 1;
+        return 0;
+    }
+    ahi_open = 1;
+    return 1;
+}
+
+static void ahi_play_owned(int16_t *buf, size_t num_samples, int vol, int pan)
+{
+    ULONG bytes = (ULONG)(num_samples * sizeof(int16_t));
+    if (vol < 0) vol = 0;
+    if (vol > 255) vol = 255;
+    if (pan < 0) pan = 0;
+    if (pan > 0x10000) pan = 0x10000;
+
+    ahi_req->ahir_Std.io_Command = CMD_WRITE;
+    ahi_req->ahir_Std.io_Data    = buf;
+    ahi_req->ahir_Std.io_Length  = bytes;
+    ahi_req->ahir_Std.io_Offset  = 0;
+    ahi_req->ahir_Type           = AHIST_M16S;
+    ahi_req->ahir_Frequency      = AB_AUDIO_RATE;
+    ahi_req->ahir_Volume         = (Fixed)(((ULONG)vol * 0x10000UL) / 255UL);
+    ahi_req->ahir_Position       = (Fixed)pan;
+    ahi_req->ahir_Link           = NULL;
+    DoIO((struct IORequest *)ahi_req);
+}
+
+void ab_sys_sound_pcm(const int16_t *pcm, size_t num_samples, int vol, int pan)
+{
+    int16_t *buf;
+    ULONG bytes;
+    if (!pcm || num_samples == 0) return;
+    if (num_samples > AB_AUDIO_MAX_SAMPLES) num_samples = AB_AUDIO_MAX_SAMPLES;
+    if (!ensure_ahi()) return;
+
+    bytes = (ULONG)(num_samples * sizeof(int16_t));
+    buf = (int16_t *)AllocVec(bytes, MEMF_PUBLIC);
+    if (!buf) return;
+    memcpy(buf, pcm, bytes);
+    ahi_play_owned(buf, num_samples, vol, pan);
+    FreeVec(buf);
+}
+
+void ab_sys_sound(double freq, double dur_ticks, int vol, int voice,
+                  const int16_t *wave, int wave_len)
+{
+    size_t n = ab_audio_calc_samples(dur_ticks);
+    int16_t *buf;
+    int pan;
+    if (n == 0) return;
+    if (!ensure_ahi()) return;
+
+    buf = (int16_t *)AllocVec((ULONG)(n * sizeof(int16_t)), MEMF_PUBLIC);
+    if (!buf) return;
+    ab_audio_synth_tone(buf, n, freq, wave, wave_len, 0);
+    pan = (voice == 1 || voice == 2) ? 0xC000 : 0x4000;
+    ahi_play_owned(buf, n, vol, pan);
+    FreeVec(buf);
+}
+
 void ab_sys_beep(void)
 {
+    size_t n = ab_audio_calc_samples(2.2); /* ~120 ms crisp chime at 880 Hz */
+    int16_t *buf;
+    if (n == 0 || !ensure_ahi()) return;
+    buf = (int16_t *)AllocVec((ULONG)(n * sizeof(int16_t)), MEMF_PUBLIC);
+    if (!buf) return;
+    ab_audio_synth_tone(buf, n, 880.0, NULL, 0, 0);
+    ahi_play_owned(buf, n, 180, 0x8000);
+    FreeVec(buf);
 }
 
-void ab_sys_sound(int freq, int dur_ticks, int vol, int voice)
+static int ensure_narrator(void)
 {
-    (void)freq; (void)dur_ticks; (void)vol; (void)voice;
+    if (narr_open) return 1;
+    if (narr_unavailable) return 0;
+
+    narr_mp = CreateMsgPort();
+    if (!narr_mp) {
+        narr_unavailable = 1;
+        return 0;
+    }
+    narr_rb = (struct narrator_rb *)CreateIORequest(narr_mp, sizeof(struct narrator_rb));
+    if (!narr_rb) {
+        DeleteMsgPort(narr_mp);
+        narr_mp = NULL;
+        narr_unavailable = 1;
+        return 0;
+    }
+    if (OpenDevice((CONST_STRPTR)"narrator.device", 0L,
+                   (struct IORequest *)narr_rb, 0L) != 0) {
+        DeleteIORequest((struct IORequest *)narr_rb);
+        narr_rb = NULL;
+        DeleteMsgPort(narr_mp);
+        narr_mp = NULL;
+        narr_unavailable = 1;
+        return 0;
+    }
+    narr_open = 1;
+    return 1;
 }
 
-void ab_sys_say(const char *phonemes)
+int ab_sys_translate(const char *english, char *out, size_t cap)
 {
-    (void)phonemes;
+    LONG rc;
+    if (!english || !*english || !out || cap < 2) return -1;
+    if (!TranslatorBase && !trans_unavailable) {
+        TranslatorBase = OpenLibrary((CONST_STRPTR)"translator.library", 0L);
+        if (!TranslatorBase) trans_unavailable = 1;
+    }
+    if (!TranslatorBase) return -1;
+
+    out[0] = '\0';
+    rc = Translate((STRPTR)english, (LONG)strlen(english),
+                   (STRPTR)out, (LONG)(cap - 1));
+    out[cap - 1] = '\0';
+    return (rc >= 0 && out[0] != '\0') ? 0 : -1;
+}
+
+int ab_sys_say(const char *phonemes, const int16_t *mode_arr, int mode_len)
+{
+    size_t len;
+    int pitch = DEFPITCH;
+    int mode = DEFMODE;
+    int rate = DEFRATE;
+    int sex = DEFSEX;
+    int sampfreq = DEFFREQ;
+    int volume = DEFVOL;
+    int async = 0;
+    int mouths = 0;
+    UBYTE *masks = narr_masks_default;
+    UWORD nmasks = 4;
+
+    if (!phonemes || !*phonemes) return 0;
+    if (!ensure_narrator()) return -1;
+
+    if (narr_pending) {
+        WaitIO((struct IORequest *)narr_rb);
+        narr_pending = 0;
+    }
+
+    len = strlen(phonemes);
+    if (narr_buf) {
+        FreeVec(narr_buf);
+        narr_buf = NULL;
+    }
+    narr_buf = (char *)AllocVec((ULONG)(len + 1), MEMF_PUBLIC);
+    if (!narr_buf) return -1;
+    memcpy(narr_buf, phonemes, len + 1);
+
+    if (mode_arr && mode_len > 0) {
+        pitch = (int)mode_arr[0];
+        if (mode_len > 1) mode = (int)mode_arr[1];
+        if (mode_len > 2) rate = (int)mode_arr[2];
+        if (mode_len > 3) sex = (int)mode_arr[3];
+        if (mode_len > 4) sampfreq = (int)mode_arr[4];
+        if (mode_len > 5) volume = (int)mode_arr[5];
+        if (mode_len > 6) {
+            int ch = (int)mode_arr[6];
+            if (ch == 1) {
+                masks = narr_masks_left;
+                nmasks = 2;
+            } else if (ch == 2) {
+                masks = narr_masks_right;
+                nmasks = 2;
+            } else if (ch >= 3 && ch <= 10) {
+                static const UBYTE map[8] = { 1, 2, 4, 8, 3, 5, 10, 12 };
+                narr_masks_single[0] = map[ch - 3];
+                masks = narr_masks_single;
+                nmasks = 1;
+            } else {
+                masks = narr_masks_default;
+                nmasks = 4;
+            }
+        }
+        if (mode_len > 7) async = (mode_arr[7] != 0);
+        if (mode_len > 8) mouths = (mode_arr[8] != 0);
+    }
+
+    if (pitch < MINPITCH) pitch = MINPITCH;
+    if (pitch > MAXPITCH) pitch = MAXPITCH;
+    if (mode != NATURALF0 && mode != ROBOTICF0) mode = NATURALF0;
+    if (rate < MINRATE) rate = MINRATE;
+    if (rate > MAXRATE) rate = MAXRATE;
+    if (sex != MALE && sex != FEMALE) sex = MALE;
+    if (sampfreq < MINFREQ) sampfreq = MINFREQ;
+    if (sampfreq > MAXFREQ) sampfreq = MAXFREQ;
+    if (volume < MINVOL) volume = MINVOL;
+    if (volume > MAXVOL) volume = MAXVOL;
+
+    narr_rb->rate     = (UWORD)rate;
+    narr_rb->pitch    = (UWORD)pitch;
+    narr_rb->mode     = (UWORD)mode;
+    narr_rb->sex      = (UWORD)sex;
+    narr_rb->ch_masks = masks;
+    narr_rb->nm_masks = nmasks;
+    narr_rb->volume   = (UWORD)volume;
+    narr_rb->sampfreq = (UWORD)sampfreq;
+    narr_rb->mouths   = (UBYTE)(mouths ? 1 : 0);
+
+    narr_rb->message.io_Command = CMD_WRITE;
+    narr_rb->message.io_Data    = narr_buf;
+    narr_rb->message.io_Length  = (ULONG)len;
+    narr_rb->message.io_Offset  = 0;
+
+    if (async) {
+        SendIO((struct IORequest *)narr_rb);
+        narr_pending = 1;
+    } else {
+        DoIO((struct IORequest *)narr_rb);
+    }
+    return 0;
 }
 
 /* Workbench startup: parse WBStartup tooltypes WITHOUT calling ReplyMsg! */

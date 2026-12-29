@@ -224,18 +224,51 @@ void ab_sys_close_library(uintptr_t handle)
     (void)handle;
 }
 
+/* Host audio/speech tracking for automated tests */
+int    host_beep_count = 0;
+int    host_sound_count = 0;
+int    host_pcm_count = 0;
+size_t host_pcm_last_len = 0;
+double host_sound_last_freq = 0.0;
+int    host_sound_last_wave_len = 0;
+int    host_say_count = 0;
+int    host_say_last_mode_len = 0;
+char   host_say_last_ph[256] = "";
+
 void ab_sys_beep(void)
 {
+    host_beep_count++;
 }
 
-void ab_sys_sound(int freq, int dur_ticks, int vol, int voice)
+void ab_sys_sound(double freq, double dur_ticks, int vol, int voice,
+                  const int16_t *wave, int wave_len)
 {
-    (void)freq; (void)dur_ticks; (void)vol; (void)voice;
+    (void)dur_ticks; (void)vol; (void)voice; (void)wave;
+    host_sound_count++;
+    host_sound_last_freq = freq;
+    host_sound_last_wave_len = wave_len;
 }
 
-void ab_sys_say(const char *phonemes)
+void ab_sys_sound_pcm(const int16_t *pcm, size_t num_samples, int vol, int pan)
 {
-    (void)phonemes;
+    (void)pcm; (void)vol; (void)pan;
+    host_pcm_count++;
+    host_pcm_last_len = num_samples;
+}
+
+int ab_sys_translate(const char *english, char *out, size_t cap)
+{
+    (void)english; (void)out; (void)cap;
+    return -1; /* use built-in phoneme fallback on host */
+}
+
+int ab_sys_say(const char *phonemes, const int16_t *mode_arr, int mode_len)
+{
+    (void)mode_arr;
+    host_say_count++;
+    host_say_last_mode_len = mode_len;
+    snprintf(host_say_last_ph, sizeof(host_say_last_ph), "%.255s", phonemes ? phonemes : "");
+    return 0;
 }
 
 int ab_sys_parse_workbench(void *wbstartup, AbRunOptions *opts)

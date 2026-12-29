@@ -19,6 +19,7 @@ else
         -fno-builtin-log10 -fno-builtin-pow \
         -D__AMIGA__ -noixemul \
         src/math68060.c \
+        src/audio.c \
         src/error.c \
         src/lexer.c \
         src/program.c \

@@ -38,6 +38,14 @@ Change implicit variable letter defaults with `DEFINT`, `DEFLNG`, `DEFSNG`, `DEF
 - `GET (x1,y1)-(x2,y2), arr%`, `PUT (x,y), arr% [, PSET|PRESET|AND|OR|XOR]`
 - `OBJECT.SHAPE`, `OBJECT.X/Y/VX/VY/AX/AY`, `OBJECT.ON/OFF`, `OBJECT.START/STOP`, `OBJECT.CLOSE`, `OBJECT.HIT(id)`
 
+## Audio & Speech (AHI / Narrator)
+- `BEEP` — 880 Hz chime (~120 ms) redirected to `ahi.device` v4+ (unit 0).
+- `WAVE voice, SIN` / `WAVE voice, array%` — Set voice `0..3` waveform table (up to 256 samples, `-128..127`).
+- `SOUND freq, dur [, vol [, voice]]` — Synthesize 16-bit 22,050 Hz PCM (`dur` in `18.2` ticks/sec, `vol` `0..255`, `voice` `0..3`) and play via `ahi.device`.
+- `SOUND WAIT` / `SOUND RESUME` — Queue and mix up to 16 notes simultaneously into one PCM buffer sent to AHI.
+- `TRANSLATE$(text$)` — Convert English to phonemes via `translator.library` (with built-in fallback rules when unavailable).
+- `SAY phonemes$ [, mode%]` — Speak phonemes through `narrator.device` with optional 9-element mode array `(pitch, mode, rate, sex, sampfreq, volume, channel, async, mouths)`.
+
 ## CLI Options
 - `AmigaBasic` — Launch native RTG/AGA IDE
 - `AmigaBasic [opts] prog[.bas] [args...]` — Execute directly (`COMMAND$` receives joined args)

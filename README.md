@@ -3,7 +3,8 @@
 Clean-room C99 implementation of **Microsoft AmigaBASIC (1985)** with **HiSoft BASIC Professional** structured extensions, targeting **AmigaOS 3.1+** on **MC68060 + hardware FPU** with native **RTG (`cybergraphics.library` v40+)** and **AGA** screen output.
 
 ## Highlights
-- **Zero `ixemul` / MUI / ReAction dependencies**: pure `-noixemul` C99 using `graphics.library`, `intuition.library`, `gadtools.library`, and optional `cybergraphics.library` v40+.
+- **Zero `ixemul` / MUI / ReAction dependencies**: pure `-noixemul` C99 using `graphics.library`, `intuition.library`, `gadtools.library`, `ahi.device` v4+, `narrator.device`, `translator.library`, and optional `cybergraphics.library` v40+.
+- **AHI Audio & Narrator Speech**: `BEEP`, `SOUND` (including `SOUND WAIT`/`SOUND RESUME` multi-voice mixing), and `WAVE` (`SIN` / custom waveform arrays) synthesize 16-bit 22,050 Hz PCM redirected to **`ahi.device` v4+**. `SAY` (with optional 9-element mode array) drives **`narrator.device`**, and `TRANSLATE$` uses **`translator.library`** with built-in phoneme fallback.
 - **68060-safe IEEE 754 Double Math (`math68060.c`)**: `SIN`, `COS`, `TAN`, `ATN`, `EXP`, `LOG`, `LOG10`, `SQR`, `^` implemented strictly with basic hardware FPU operations (`+`, `-`, `*`, `/`, compare) — zero trapping 68881 transcendental instructions (`FSIN`, `FCOS`, `FATAN`, etc.).
 - **Line-Number-Free Native IDE**: launched by running `AmigaBasic` with no arguments (or double-clicking `AmigaBasic.info` on Workbench). Features List Window + Immediate `Ok` Window, syntax highlighting, red breakpoint gutter, error highlight, auto-indent, GadTools pull-down menus, Variable Watch (`F6`), Quick Ref (`F1`), Output Screen toggle (`F10`), and 3 themes.
 - **Direct CLI Execution**: `AmigaBasic examples/hello.bas arg1 arg2` executes directly and passes trailing args through `COMMAND$`.

@@ -88,6 +88,9 @@ int ab_translate_english(AbState *st, const char *text, char *out, size_t cap)
     const char *p = text ? text : "";
     size_t op = 0;
     (void)st;
+    if (text && *text && out && cap > 1 && ab_sys_translate(text, out, cap) == 0 && out[0] != '\0') {
+        return 0;
+    }
     while (*p && op + 16 < cap) {
         if (isspace((unsigned char)*p)) { out[op++] = ' '; while (isspace((unsigned char)*p)) p++; continue; }
         if (strchr(".,?!-()", *p)) { out[op++] = *p++; continue; }

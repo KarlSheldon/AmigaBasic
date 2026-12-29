@@ -11,4 +11,5 @@ AmigaBasic 1.0 incorporates key structured language features documented alongsid
 - **Native Amiga screens**: Direct CyberGraphX v40+ RTG (`WritePixelArray`) and AGA (`LoadRGB32`/`WriteChunkyPixels`) support with batched screen presentation (`gfx_mark_dirty`).
 
 ## Current Limits
-- `LIBRARY` opens/closes Amiga shared libraries cleanly, while arbitrary dynamic stub calls and Paula `audio.device`/`narrator.device` playback are safely stubbed to prevent hangs in headless emulators such as `vamos`.
+- `LIBRARY` opens/closes Amiga shared libraries cleanly, while arbitrary dynamic stub calls are not executed.
+- Audio (`BEEP`/`SOUND`/`WAVE`) uses `ahi.device` v4+ (16-bit 22,050 Hz mono PCM) and speech (`SAY`/`TRANSLATE$`) uses `narrator.device` and `translator.library`; all gracefully return without hanging when those devices/libraries are not installed (such as headless `vamos`).

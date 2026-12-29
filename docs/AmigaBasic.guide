@@ -46,9 +46,14 @@ Statements: SCREEN, WINDOW, PALETTE, COLOR, CLS, LOCATE, PSET, PRESET,
 LINE (B/BF), CIRCLE, PAINT, AREA/AREAFILL, SCROLL, GET/PUT, OBJECT.*.
 @endnode
 
-@node LIMITS "68060 Math & Limits"
+@node LIMITS "68060 Math, Audio & Speech"
 math68060.c computes SIN, COS, TAN, ATN, EXP, LOG, LOG10, SQR, and POW using
 only basic IEEE 754 FPU instructions (+, -, *, /, compare), avoiding 68881
 unimplemented transcendental traps on 68060 CPUs and emulators.
-Audio/speech (SOUND/WAVE/SAY) use safe non-blocking fallbacks.
+
+Audio: BEEP, WAVE (SIN or custom array%), and SOUND (including SOUND WAIT /
+SOUND RESUME mixing) synthesize 16-bit 22,050 Hz PCM sent to ahi.device v4+.
+Speech: SAY (with optional 9-element mode array) uses narrator.device, and
+TRANSLATE$ uses translator.library with built-in phoneme rule fallback.
+If AHI/Narrator/Translator are absent, calls return cleanly without hanging.
 @endnode

@@ -1,4 +1,5 @@
 #include "amigabasic.h"
+#include "audio.h"
 #include "gfx.h"
 #include "math68060.h"
 #include <ctype.h>
@@ -1614,21 +1615,131 @@ static int exec_stmt(AbState *st, const char *text, size_t off, size_t *out_next
 
     /* Audio/Speech/Memory/Library */
     if (ab_is_kw(p, "SOUND", &af)) {
-        int32_t fr = 440, dur = 18, vol = 128, voice = 0; p = af;
-        if (ab_eval_lng(st, &p, &fr) < 0) return -1;
-        if (*ab_skip_ws(p) == ',') { p = ab_skip_ws(p)+1; if (ab_eval_lng(st, &p, &dur) < 0) return -1; }
-        if (*ab_skip_ws(p) == ',') { p = ab_skip_ws(p)+1; ab_eval_lng(st, &p, &vol); }
-        if (*ab_skip_ws(p) == ',') { p = ab_skip_ws(p)+1; ab_eval_lng(st, &p, &voice); }
-        st->last_tone_freq = (int16_t)fr; st->last_tone_dur = (int16_t)dur;
-        ab_sys_sound(fr, dur, vol, voice);
+        p = ab_skip_ws(af);
+        if (ab_is_kw(p, "WAIT", &p)) {
+            st->sound_wait = 1;
+            st->sound_q_len = 0;
+            goto stmt_done;
+        }
+        if (ab_is_kw(p, "RESUME", &p)) {
+            if (st->sound_q_len > 0) {
+                size_t max_n = 0;
+                int qi, max_vol = 127;
+                for (qi = 0; qi < st->sound_q_len; ++qi) {
+                    size_t ns = ab_audio_calc_samples(st->sound_q[qi].dur);
+                    if (ns > max_n) max_n = ns;
+                    if (st->sound_q[qi].vol > max_vol) max_vol = st->sound_q[qi].vol;
+                }
+                if (max_n > 0) {
+                    int16_t *mix = (int16_t *)calloc(max_n, sizeof(int16_t));
+                    if (mix) {
+                        for (qi = 0; qi < st->sound_q_len; ++qi) {
+                            int v = st->sound_q[qi].voice;
+                            size_t ns = ab_audio_calc_samples(st->sound_q[qi].dur);
+                            if (v < 0 || v > 3) v = 0;
+                            if (ns > 0) {
+                                ab_audio_synth_tone(mix, ns, st->sound_q[qi].freq,
+                                                    st->wave_len[v] > 0 ? st->wave_buf[v] : NULL,
+                                                    st->wave_len[v], 1);
+                            }
+                        }
+                        ab_sys_sound_pcm(mix, max_n, max_vol, 0x8000);
+                        free(mix);
+                    }
+                }
+            }
+            st->sound_wait = 0;
+            st->sound_q_len = 0;
+            goto stmt_done;
+        }
+        {
+            double fr = 440.0, dur = 18.0;
+            int32_t vol = 127, voice = 0;
+            if (ab_eval_num(st, &p, &fr) < 0) return -1;
+            if (*ab_skip_ws(p) == ',') {
+                p = ab_skip_ws(p) + 1;
+                if (ab_eval_num(st, &p, &dur) < 0) return -1;
+            }
+            if (*ab_skip_ws(p) == ',') {
+                p = ab_skip_ws(p) + 1;
+                if (ab_eval_lng(st, &p, &vol) < 0) return -1;
+            }
+            if (*ab_skip_ws(p) == ',') {
+                p = ab_skip_ws(p) + 1;
+                if (ab_eval_lng(st, &p, &voice) < 0) return -1;
+            }
+            if (vol < 0) vol = 0;
+            if (vol > 255) vol = 255;
+            if (voice < 0) voice = 0;
+            if (voice > 3) voice = 3;
+            st->last_tone_freq = (int16_t)fr;
+            st->last_tone_dur = (int)dur;
+            if (st->sound_wait) {
+                if (st->sound_q_len < 16) {
+                    st->sound_q[st->sound_q_len].freq = fr;
+                    st->sound_q[st->sound_q_len].dur = dur;
+                    st->sound_q[st->sound_q_len].vol = (int)vol;
+                    st->sound_q[st->sound_q_len].voice = (int)voice;
+                    st->sound_q_len++;
+                }
+            } else {
+                ab_sys_sound(fr, dur, (int)vol, (int)voice,
+                             st->wave_len[voice] > 0 ? st->wave_buf[voice] : NULL,
+                             st->wave_len[voice]);
+            }
+        }
         goto stmt_done;
     }
-    if (ab_is_kw(p, "WAVE", &af)) { p = ab_find_stmt_end(af); goto stmt_done; }
+    if (ab_is_kw(p, "WAVE", &af)) {
+        int32_t voice = 0;
+        p = ab_skip_ws(af);
+        if (ab_eval_lng(st, &p, &voice) < 0) return -1;
+        if (voice < 0 || voice > 3) { ab_raise_error(st, AB_ERR_ILLEGAL_FUNC); return -1; }
+        if (*ab_skip_ws(p) != ',') { ab_raise_error(st, AB_ERR_SYNTAX); return -1; }
+        p = ab_skip_ws(p) + 1;
+        if (ab_is_kw(p, "SIN", &p)) {
+            st->wave_len[voice] = 0;
+        } else {
+            AbVar *arr = NULL;
+            if (parse_array_ref(st, &p, &arr) < 0) return -1;
+            if (!arr || !arr->is_array || arr->type != AB_TYPE_INT || arr->total_elems == 0) {
+                ab_raise_error(st, AB_ERR_TYPE_MISMATCH);
+                return -1;
+            }
+            {
+                const int16_t *src = (const int16_t *)arr->arr_data;
+                int count = arr->total_elems > 256 ? 256 : (int)arr->total_elems;
+                int wi;
+                for (wi = 0; wi < count; ++wi) {
+                    int16_t s = src[wi];
+                    if (s > 127) s = 127;
+                    if (s < -128) s = -128;
+                    st->wave_buf[voice][wi] = s;
+                }
+                st->wave_len[voice] = count;
+            }
+        }
+        goto stmt_done;
+    }
     if (ab_is_kw(p, "SAY", &af)) {
-        char *ph = NULL; uint16_t pl = 0; p = af;
+        char *ph = NULL; uint16_t pl = 0;
+        AbVar *marr = NULL;
+        p = ab_skip_ws(af);
         if (ab_eval_str(st, &p, &ph, &pl) < 0) return -1;
-        ab_sys_say(ph); free(ph);
-        p = ab_find_stmt_end(p); goto stmt_done;
+        if (*ab_skip_ws(p) == ',') {
+            p = ab_skip_ws(p) + 1;
+            if (parse_array_ref(st, &p, &marr) < 0) { free(ph); return -1; }
+            if (!marr || !marr->is_array || marr->type != AB_TYPE_INT) {
+                free(ph);
+                ab_raise_error(st, AB_ERR_TYPE_MISMATCH);
+                return -1;
+            }
+        }
+        ab_sys_say(ph,
+                   marr ? (const int16_t *)marr->arr_data : NULL,
+                   marr ? (int)marr->total_elems : 0);
+        free(ph);
+        goto stmt_done;
     }
     if (ab_is_kw(p, "POKEL", &af) || ab_is_kw(p, "POKEW", &af) || ab_is_kw(p, "POKE", &af)) {
         int sz = ab_peek_kw(p,"POKEL")?4:(ab_peek_kw(p,"POKEW")?2:1); int32_t ad, v; p = af;

@@ -361,6 +361,9 @@ struct AbState {
     int wave_len[4];
     int16_t last_tone_freq;
     int last_tone_dur;
+    int sound_wait;
+    struct { double freq; double dur; int vol; int voice; } sound_q[16];
+    int sound_q_len;
 
     /* Libraries */
     AbLibEntry libs[AB_MAX_LIBS];
@@ -519,8 +522,11 @@ void ab_sys_poke32(uintptr_t addr, uint32_t val);
 uintptr_t ab_sys_open_library(const char *name);
 void ab_sys_close_library(uintptr_t handle);
 void ab_sys_beep(void);
-void ab_sys_sound(int freq, int dur_ticks, int vol, int voice);
-void ab_sys_say(const char *phonemes);
+void ab_sys_sound(double freq, double dur_ticks, int vol, int voice,
+                  const int16_t *wave, int wave_len);
+void ab_sys_sound_pcm(const int16_t *pcm, size_t num_samples, int vol, int pan);
+int  ab_sys_say(const char *phonemes, const int16_t *mode_arr, int mode_len);
+int  ab_sys_translate(const char *english, char *out, size_t cap);
 int  ab_sys_parse_workbench(void *wbstartup, AbRunOptions *opts);
 void ab_sys_enable_raw_cli(int enable);
 

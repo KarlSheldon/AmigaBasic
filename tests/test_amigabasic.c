@@ -1,7 +1,18 @@
 #include "../src/amigabasic.h"
+#include "../src/audio.h"
 #include "../src/gfx.h"
 #include "../src/ide.h"
 #include "../src/math68060.h"
+
+extern int    host_beep_count;
+extern int    host_sound_count;
+extern int    host_pcm_count;
+extern size_t host_pcm_last_len;
+extern double host_sound_last_freq;
+extern int    host_sound_last_wave_len;
+extern int    host_say_count;
+extern int    host_say_last_mode_len;
+extern char   host_say_last_ph[256];
 
 #include <math.h>
 #include <stdio.h>
@@ -342,6 +353,76 @@ static void test_ide_render(void)
     ab_destroy(st);
 }
 
+static void test_audio_and_speech(void)
+{
+    int16_t pcm[2205];
+    int16_t wave[16];
+    int i, peak = 0, zc = 0;
+    size_t n18, n0, nbig;
+    CapBuf cap;
+    int rc;
+
+    n0 = ab_audio_calc_samples(0.0);
+    n18 = ab_audio_calc_samples(18.2);
+    nbig = ab_audio_calc_samples(999.0);
+    CHECK(n0 == 0, "calc_samples(0) == 0");
+    CHECK(n18 >= 22000 && n18 <= 22100, "calc_samples(18.2) ~= 22050 (1s)");
+    CHECK(nbig == AB_AUDIO_MAX_SAMPLES, "calc_samples clamps to 5s max");
+
+    ab_audio_synth_tone(pcm, 2205, 440.0, NULL, 0, 0);
+    for (i = 0; i < 2205; ++i) {
+        int a = pcm[i] < 0 ? -pcm[i] : pcm[i];
+        if (a > peak) peak = a;
+        if (i > 0 && pcm[i - 1] <= 0 && pcm[i] > 0) zc++;
+    }
+    CHECK(pcm[0] == 0, "fade-in ramp starts at 0");
+    CHECK(pcm[2204] == 0, "fade-out ramp ends at 0");
+    CHECK(peak > 20000 && peak <= 32767, "sine peak amplitude in range");
+    CHECK(zc >= 42 && zc <= 46, "440Hz in 0.1s has ~44 positive crossings");
+
+    for (i = 0; i < 16; ++i) wave[i] = (i < 8) ? 100 : -100;
+    ab_audio_synth_tone(pcm, 1000, 440.0, wave, 16, 0);
+    peak = 0;
+    for (i = 0; i < 1000; ++i) {
+        int a = pcm[i] < 0 ? -pcm[i] : pcm[i];
+        if (a > peak) peak = a;
+    }
+    CHECK(peak > 20000, "custom WAVE table synthesized");
+
+    ab_audio_synth_tone(pcm, 1000, 440.0, wave, 16, 1);
+    CHECK(pcm[500] <= 32767 && pcm[500] >= -32767, "mix_add saturates within int16");
+
+    host_beep_count = 0;
+    host_sound_count = 0;
+    host_pcm_count = 0;
+    host_say_count = 0;
+    rc = run_prog_cap(
+        "BEEP\n"
+        "DIM W%(15)\n"
+        "FOR I = 0 TO 15 : W%(I) = 100 : NEXT I\n"
+        "WAVE 0, W%\n"
+        "SOUND 523.25, 4, 200, 0\n"
+        "WAVE 0, SIN\n"
+        "SOUND 440, 4, 180, 0\n"
+        "SOUND WAIT\n"
+        "SOUND 261.63, 5, 180, 0\n"
+        "SOUND 329.63, 5, 180, 1\n"
+        "SOUND RESUME\n"
+        "PH$ = TRANSLATE$(\"Hello Amiga\")\n"
+        "SAY PH$\n"
+        "DIM M%(8)\n"
+        "M%(0) = 140 : M%(2) = 160 : M%(5) = 64\n"
+        "SAY PH$, M%\n",
+        &cap, NULL);
+    CHECK(rc == 0, "audio & speech program rc == 0");
+    CHECK(host_beep_count == 1, "BEEP invoked ab_sys_beep");
+    CHECK(host_sound_count == 2, "SOUND invoked ab_sys_sound twice");
+    CHECK(host_sound_last_wave_len == 0, "WAVE 0, SIN resets custom wave");
+    CHECK(host_pcm_count == 1 && host_pcm_last_len > 5000, "SOUND WAIT/RESUME mixed PCM");
+    CHECK(host_say_count == 2 && host_say_last_mode_len == 9, "SAY with 9-elem mode array");
+    CHECK(strstr(host_say_last_ph, "HEHLOW") != NULL, "TRANSLATE$ produced phonemes");
+}
+
 int main(void)
 {
     ab_sys_init();
@@ -354,6 +435,7 @@ int main(void)
     test_graphics_and_objects();
     test_mandelbrot_example();
     test_ide_render();
+    test_audio_and_speech();
     ab_sys_shutdown();
 
     printf("AmigaBasic host tests: %d run, %d failed\n", tests_run, tests_failed);
