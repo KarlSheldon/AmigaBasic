@@ -4,6 +4,7 @@
 #include "amigabasic.h"
 #include "gfx.h"
 #include "github.h"
+#include "help.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -82,6 +83,14 @@ typedef struct IdeState {
     char gh_push_path[256];
     char gh_commit_msg[160];
     char gh_status_msg[160];
+
+    /* Online Help browser state */
+    int  help_cat;
+    char help_query[64];
+    int  help_matches[HELP_MAX_RESULTS];
+    int  help_count;
+    int  help_sel;
+    int  help_scroll;
 
     /* Saved IDE framebuffer while showing BASIC output */
     uint8_t *ide_fb_backup;

@@ -21,6 +21,7 @@ else
         src/math68060.c \
         src/audio.c \
         src/github.c \
+        src/help.c \
         src/error.c \
         src/lexer.c \
         src/program.c \

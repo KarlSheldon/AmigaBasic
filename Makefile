@@ -4,6 +4,7 @@ CORE_SRCS := \
 	src/math68060.c \
 	src/audio.c \
 	src/github.c \
+	src/help.c \
 	src/error.c \
 	src/lexer.c \
 	src/program.c \
@@ -34,20 +35,20 @@ all: host
 
 host: build/host/AmigaBasic
 
-build/host/AmigaBasic: $(HOST_SRCS) src/amigabasic.h src/audio.h src/github.h src/gfx.h src/ide.h src/math68060.h
+build/host/AmigaBasic: $(HOST_SRCS) src/amigabasic.h src/audio.h src/github.h src/help.h src/gfx.h src/ide.h src/math68060.h
 	@mkdir -p build/host
 	$(HOST_CC) $(HOST_CFLAGS) $(HOST_SRCS) -o $@ $(HOST_LDFLAGS)
 
 host-test: build/host/test_amigabasic
 	./build/host/test_amigabasic
 
-build/host/test_amigabasic: $(CORE_SRCS) src/host_gfx.c tests/test_amigabasic.c src/amigabasic.h src/audio.h src/github.h src/gfx.h src/ide.h src/math68060.h
+build/host/test_amigabasic: $(CORE_SRCS) src/host_gfx.c tests/test_amigabasic.c src/amigabasic.h src/audio.h src/github.h src/help.h src/gfx.h src/ide.h src/math68060.h
 	@mkdir -p build/host
 	$(HOST_CC) $(HOST_CFLAGS) $(CORE_SRCS) src/host_gfx.c tests/test_amigabasic.c -o $@ $(HOST_LDFLAGS)
 
 amiga: build/amiga/AmigaBasic icon
 
-build/amiga/AmigaBasic: $(AMIGA_SRCS) src/amigabasic.h src/audio.h src/github.h src/gfx.h src/ide.h src/math68060.h src/cgx_minimal.h
+build/amiga/AmigaBasic: $(AMIGA_SRCS) src/amigabasic.h src/audio.h src/github.h src/help.h src/gfx.h src/ide.h src/math68060.h src/cgx_minimal.h
 	@mkdir -p build/amiga
 	$(AMIGA_CC) $(AMIGA_CFLAGS) $(AMIGA_SRCS) -o $@ $(AMIGA_LDFLAGS)
 

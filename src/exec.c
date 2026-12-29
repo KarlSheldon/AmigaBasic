@@ -1,6 +1,7 @@
 #include "amigabasic.h"
 #include "audio.h"
 #include "gfx.h"
+#include "help.h"
 #include "math68060.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -1609,6 +1610,78 @@ static int exec_stmt(AbState *st, const char *text, size_t off, size_t *out_next
     if (ab_is_kw(p, "LOAD", &af) || ab_is_kw(p, "MERGE", &af)) { int m=ab_peek_kw(p,"MERGE"); char *s=NULL; uint16_t sl=0; p=af; if (ab_eval_str(st,&p,&s,&sl)<0) return -1; ab_prog_load(st,s,m); free(s); goto stmt_done; }
     if (ab_is_kw(p, "SAVE", &af))  { char *s=NULL; uint16_t sl=0; p=ab_skip_ws(af); if (*p=='"') ab_eval_str(st,&p,&s,&sl); ab_prog_save(st,s); free(s); goto stmt_done; }
     if (ab_is_kw(p, "LIST", &af))  { ab_prog_list(st, NULL, NULL); p = ab_find_stmt_end(af); goto stmt_done; }
+    if (ab_is_kw(p, "HELP", &af)) {
+        char topic[64];
+        size_t ti = 0;
+        p = ab_skip_ws(af);
+        if (*p == '\0' || *p == ':' || *p == '\'' || ab_peek_kw(p, "ELSE")) {
+            char msg[320];
+            snprintf(msg, sizeof(msg),
+                     "AmigaBasic Online Help (%d topics)\n"
+                     "  Usage: HELP <topic> | HELP <category> | HELP ALL\n"
+                     "  Categories: FLOW, VARS, MATH, STRING, IO, GFX, AUDIO, SYSTEM, SYNTAX\n"
+                     "  Examples: HELP CIRCLE  |  HELP SELECT CASE  |  HELP OPERATORS\n",
+                     help_count());
+            ab_print_text(st, msg);
+            goto stmt_done;
+        }
+        if (*p == '"') {
+            p++;
+            while (*p && *p != '"' && ti + 1 < sizeof(topic)) topic[ti++] = *p++;
+            if (*p == '"') p++;
+        } else {
+            while (*p && *p != ':' && *p != '\'' && ti + 1 < sizeof(topic)) topic[ti++] = *p++;
+        }
+        while (ti > 0 && (topic[ti - 1] == ' ' || topic[ti - 1] == '\t')) ti--;
+        topic[ti] = '\0';
+        {
+            int cat = help_category_from_name(topic);
+            int idx = (cat == HELP_CAT_ALL) ? -1 : help_find_topic(topic);
+            if (cat >= 0 && (cat == HELP_CAT_ALL || idx < 0)) {
+                int idxs[HELP_MAX_RESULTS], n, k, col = 0;
+                char hdr[96];
+                n = help_filter((HelpCategory)cat, "", idxs, HELP_MAX_RESULTS);
+                snprintf(hdr, sizeof(hdr), "Help topics [%s] (%d):\n",
+                         help_category_name((HelpCategory)cat), n);
+                ab_print_text(st, hdr);
+                for (k = 0; k < n; ++k) {
+                    const HelpEntry *e = help_get(idxs[k]);
+                    char cell[32];
+                    if (!e) continue;
+                    snprintf(cell, sizeof(cell), "%-15s ", e->name);
+                    ab_print_text(st, cell);
+                    col++;
+                    if (col == 4) { ab_print_text(st, "\n"); col = 0; }
+                }
+                if (col != 0) ab_print_text(st, "\n");
+            } else if (idx >= 0) {
+                char buf[768];
+                help_format_entry(help_get(idx), buf, sizeof(buf));
+                ab_print_text(st, buf);
+            } else {
+                int idxs[HELP_MAX_RESULTS], n, k;
+                n = help_filter(HELP_CAT_ALL, topic, idxs, HELP_MAX_RESULTS);
+                if (n > 0) {
+                    char hdr[128];
+                    snprintf(hdr, sizeof(hdr), "Matches for '%s' (%d):\n", topic, n);
+                    ab_print_text(st, hdr);
+                    for (k = 0; k < n && k < 24; ++k) {
+                        const HelpEntry *e = help_get(idxs[k]);
+                        char line[200];
+                        if (!e) continue;
+                        snprintf(line, sizeof(line), "  %-14s - %s\n", e->name, e->summary);
+                        ab_print_text(st, line);
+                    }
+                } else {
+                    char msg[128];
+                    snprintf(msg, sizeof(msg), "No help topic matching '%s'\n", topic);
+                    ab_print_text(st, msg);
+                }
+            }
+        }
+        p = ab_find_stmt_end(p);
+        goto stmt_done;
+    }
     if (ab_is_kw(p, "RUN", &af))   { char *s=NULL; uint16_t sl=0; p=ab_skip_ws(af); if (*p=='"') { if (ab_eval_str(st,&p,&s,&sl)<0) return -1; if (ab_prog_load(st,s,0)<0) { free(s); return -1; } free(s); } ab_run_program(st, NULL, 1); return 0; }
     if (ab_is_kw(p, "CONT", &af))  { ab_cont_program(st); return 0; }
     if (ab_is_kw(p, "WIDTH", &af)) { int32_t w; p = af; if (ab_eval_lng(st, &p, &w) == 0 && w >= 10) st->width = w; goto stmt_done; }

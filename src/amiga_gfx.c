@@ -66,8 +66,9 @@ static struct NewMenu ide_newmenu[] = {
     { NM_TITLE, (STRPTR)"Windows",      0, 0, 0, 0 },
     { NM_ITEM,  (STRPTR)"Variables (F6)", 0, 0, 0, (APTR)305 },
     { NM_ITEM,  (STRPTR)"Output (F10)",   0, 0, 0, (APTR)306 },
-    { NM_ITEM,  (STRPTR)"Quick Ref (F1)", 0, 0, 0, (APTR)501 },
-    { NM_ITEM,  (STRPTR)"About",          0, 0, 0, (APTR)502 },
+    { NM_ITEM,  (STRPTR)"Online Help (F1)", 0, 0, 0, (APTR)501 },
+    { NM_ITEM,  (STRPTR)"Help Index",       0, 0, 0, (APTR)503 },
+    { NM_ITEM,  (STRPTR)"About",            0, 0, 0, (APTR)502 },
 
     { NM_TITLE, (STRPTR)"Display",      0, 0, 0, 0 },
     { NM_ITEM,  (STRPTR)"Cycle Theme",  0, 0, 0, (APTR)402 },

@@ -27,10 +27,15 @@ The IDE provides a line-number-free List Window (top) and an Output/Immediate
 (Ok) Window (bottom), with GadTools menus, clickable toolbar, syntax
 highlighting, red breakpoint gutter, auto-indent, and 3 themes.
 
-Keys: F1 Help, F5 Run, F6 Variables, F8 Step, F10 Output, Tab Switch Pane,
+Keys: F1/Help Online Help (context lookup under cursor), F5 Run,
+F6 Variables, F8 Step, F10 Output, Tab Switch Pane,
 Ctrl+N/O/S File, Ctrl+X/C/V Line Edit, Ctrl+F Find, Ctrl+B Breakpoint,
 Ctrl+G GitHub Pull, Ctrl+P GitHub Push, Ctrl+K GitHub Config,
 Ctrl+T Theme, Ctrl+Q Quit.
+
+Online Help covers all commands, functions, operators, types, and syntax.
+Use Up/Dn/PgUp/PgDn to browse, Tab/L/R for category, type to search,
+Enter to send to Ok pane, or run HELP [topic|category|ALL].
 
 GitHub uses REST API v3 over bsdsocket.library v4+ and AmiSSL v5/v4 (opened
 lazily on demand). Token is read from GITHUB_TOKEN/GH_TOKEN or configured in

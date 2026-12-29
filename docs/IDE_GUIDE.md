@@ -13,14 +13,14 @@ Launch the IDE by running `AmigaBasic` with no arguments from CLI, or by double-
 - **Edit**: Cut Line, Copy Line, Paste, Clear Line
 - **Search**: Find..., Find Next
 - **Run**: Start (`F5`), Step (`F8`), Continue, Stop, Toggle Break, Check Syntax
-- **Windows**: Variables (`F6`), Output (`F10`), Quick Ref (`F1`), About
+- **Windows**: Variables (`F6`), Output (`F10`), Online Help (`F1`), Help Index, About
 - **Display**: Cycle Theme, RTG/AGA Info
 - **GitHub**: Configure... (`Ctrl+K`), Browse/Pull... (`Ctrl+G`), Push/Commit... (`Ctrl+P`), Test Conn, Status
 
 ## Keyboard Shortcuts
 | Key | Action |
 |-----|--------|
-| `F1` | Quick Reference |
+| `F1` / `Help` | Context-sensitive Online Help (jumps to keyword under cursor) |
 | `F5` | Run program |
 | `F6` | Variables Watch |
 | `F8` | Step program |
@@ -43,3 +43,9 @@ Launch the IDE by running `AmigaBasic` with no arguments from CLI, or by double-
 - Settings persist to `ENVARC:AmigaBasic_github.cfg` (with `S:` / current directory fallback on Amiga) or `.AmigaBasic_github.cfg` (mode `0600`) on host. Never commit this file.
 - In **Browse/Pull**, use `Up`/`Down` to navigate, `Enter` to open a directory or pull a file, `C` to open Configure, and `Esc` to close.
 - In **Push/Commit**, use `Tab`/`Up`/`Down` to switch between remote path and commit message, `Enter` to commit & push (auto-probing existing file SHA if needed), and `Esc` to cancel.
+
+## Online Help Browser
+- Press `F1` or the physical Amiga `Help` key anywhere in the editor or Immediate pane to jump directly to help for the keyword under the cursor (or open `Windows -> Help Index` for all topics).
+- Covers all commands, statements, functions, operators, data types, syntax rules, and IDE/GitHub shortcuts.
+- Inside the browser: `Up`/`Down`/`PgUp`/`PgDn`/`Home`/`End` navigate topics, `Tab`/`Left`/`Right` (or clicking the category pill) switch categories, typing filters live, `Backspace`/`Del`/`Ctrl+U` edit/clear search, `Enter` sends the entry to the `Ok` pane and closes, and `Esc` closes.
+- From Immediate mode or CLI: `HELP` prints usage, `HELP <topic>` prints a full entry, `HELP <category>` (`FLOW`, `VARS`, `MATH`, `STRING`, `IO`, `GFX`, `AUDIO`, `SYSTEM`, `SYNTAX`) lists category topics, and `HELP ALL` lists everything.

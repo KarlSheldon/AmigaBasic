@@ -4,6 +4,7 @@
 #include "../src/ide.h"
 #include "../src/math68060.h"
 #include "../src/github.h"
+#include "../src/help.h"
 
 extern int    host_beep_count;
 extern int    host_sound_count;
@@ -632,6 +633,116 @@ static void test_github_integration(void)
     gh_set_http_fn(NULL);
 }
 
+static void test_online_help(void)
+{
+    int i, n = help_count(), idxs[HELP_MAX_RESULTS], m;
+    char word[64], fmt[768];
+    static const char *const required[] = {
+        "SUB", "SELECT CASE", "PRINT USING", "CIRCLE", "OBJECT.SHAPE",
+        "SOUND", "SAY", "TRANSLATE$", "OPERATORS", "TYPES", "SYNTAX", "GITHUB",
+        "HELP", "$INCLUDE", "WAVE", "BEEP", "LBOUND", "UBOUND", NULL
+    };
+
+    CHECK(n >= 130, "AmigaBasic help has >= 130 entries");
+    for (i = 0; i < n; ++i) {
+        const HelpEntry *e = help_get(i);
+        CHECK(e != NULL && e->name && e->name[0] &&
+              e->kind && e->kind[0] &&
+              e->syntax && e->syntax[0] &&
+              e->summary && e->summary[0] &&
+              e->example && e->example[0],
+              "every help entry has non-empty required fields");
+    }
+    for (i = 0; required[i]; ++i) {
+        CHECK(help_find_topic(required[i]) >= 0, required[i]);
+    }
+
+    /* Category & substring filtering */
+    m = help_filter(HELP_CAT_AUDIO, "", idxs, HELP_MAX_RESULTS);
+    CHECK(m >= 5, "audio category has >= 5 topics");
+    m = help_filter(HELP_CAT_ALL, "OBJECT.", idxs, HELP_MAX_RESULTS);
+    CHECK(m >= 10, "OBJECT. filter finds BOB topics");
+
+    /* Word extraction */
+    help_extract_word_at("  CIRCLE (100,100), 40", 4, word, sizeof(word));
+    CHECK(strcmp(word, "CIRCLE") == 0, "extract CIRCLE");
+    help_extract_word_at("OBJECT.SHAPE 1, S$", 8, word, sizeof(word));
+    CHECK(strcmp(word, "OBJECT.SHAPE") == 0, "extract OBJECT.SHAPE");
+    help_extract_word_at("A$ = LEFT$(B$, 3)", 8, word, sizeof(word));
+    CHECK(strcmp(word, "LEFT$") == 0, "extract LEFT$");
+
+    /* Formatting */
+    help_format_entry(help_get(help_find_topic("CIRCLE")), fmt, sizeof(fmt));
+    CHECK(strstr(fmt, "Syntax:") != NULL && strstr(fmt, "CIRCLE") != NULL, "help_format_entry formats CIRCLE");
+
+    /* IDE context-sensitive F1 / Help key, live search, category switch, Enter-to-Ok, Esc */
+    {
+        AbState *st = ab_create();
+        GfxContext *g = gfx_create(640, 480, 8);
+        IdeState ide;
+        GfxEvent ev;
+        gfx_plat_open(g, GFX_DISPLAY_RTG, 640, 480, 8, 1, "Help Test", NULL, 0);
+        ab_prog_append_line(st, "CIRCLE (100,100), 40, 2");
+        ide_init_state(&ide, st, g);
+        ide.cur_line = 0;
+        ide.cur_col = 2;
+        ide_sync_edit_buf_from_line(&ide);
+
+        memset(&ev, 0, sizeof(ev));
+        ev.type = GFX_EVT_KEY; ev.key = GFX_KEY_F1;
+        ide_handle_event(&ide, &ev);
+        CHECK(ide.dialog == IDE_DLG_HELP && ide.help_count > 0 &&
+              strcmp(help_get(ide.help_matches[ide.help_sel])->name, "CIRCLE") == 0,
+              "IDE F1 jumps directly to CIRCLE");
+        ide_render(&ide);
+
+        /* Switch category with Tab */
+        ev.key = '\t';
+        ide_handle_event(&ide, &ev);
+        CHECK(ide.help_cat == 1, "Tab switches help category");
+        /* Back to All and type search "SAY" */
+        ev.key = GFX_KEY_LEFT;
+        ide_handle_event(&ide, &ev);
+        CHECK(ide.help_cat == 0, "Left switches category back to All");
+        ev.key = 'S'; ide_handle_event(&ide, &ev);
+        ev.key = 'A'; ide_handle_event(&ide, &ev);
+        ev.key = 'Y'; ide_handle_event(&ide, &ev);
+        CHECK(ide.help_count >= 1 && strcmp(help_get(ide.help_matches[0])->name, "SAY") == 0,
+              "Typing SAY filters help list");
+        /* Enter sends to Ok console and closes */
+        ev.key = '\r'; ide_handle_event(&ide, &ev);
+        CHECK(ide.dialog == IDE_DLG_NONE && ide.console_count > 0,
+              "Enter prints help to Ok pane and closes");
+
+        /* Physical Amiga Help key opens browser again and Esc closes */
+        ev.key = GFX_KEY_HELP; ide_handle_event(&ide, &ev);
+        CHECK(ide.dialog == IDE_DLG_HELP, "GFX_KEY_HELP opens Online Help");
+        ide_render(&ide);
+        ev.key = 27; ide_handle_event(&ide, &ev);
+        CHECK(ide.dialog == IDE_DLG_NONE, "Esc closes Online Help");
+
+        /* Immediate mode HELP statements */
+        {
+            CapBuf cap;
+            int rc;
+            cap.len = 0; cap.data[0] = '\0';
+            st->io_ctx = &cap; st->out_fn = cap_out;
+            rc = ab_exec_immediate(st, "HELP CIRCLE");
+            CHECK(rc == 0 && strstr(cap.data, "CIRCLE") != NULL && strstr(cap.data, "Syntax:") != NULL,
+                  "Immediate HELP CIRCLE prints syntax");
+            cap.len = 0; cap.data[0] = '\0';
+            rc = ab_exec_immediate(st, "HELP OPERATORS");
+            CHECK(rc == 0 && strstr(cap.data, "MOD") != NULL,
+                  "Immediate HELP OPERATORS prints precedence");
+            st->out_fn = NULL; st->io_ctx = NULL;
+        }
+
+        gfx_plat_close(g);
+        gfx_destroy(g);
+        ab_destroy(st);
+    }
+}
+
 int main(void)
 {
     ab_sys_init();
@@ -646,6 +757,7 @@ int main(void)
     test_ide_render();
     test_audio_and_speech();
     test_github_integration();
+    test_online_help();
     ab_sys_shutdown();
 
     printf("AmigaBasic host tests: %d run, %d failed\n", tests_run, tests_failed);
