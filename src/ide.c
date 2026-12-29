@@ -119,6 +119,9 @@ void ide_init_state(IdeState *ide, AbState *st, GfxContext *g)
     ide->theme = IDE_THEME_CLASSIC;
     ide->err_line = -1;
     ab_sys_getcwd(ide->dlg_dir, sizeof(ide->dlg_dir));
+    gh_config_init(&ide->gh_cfg, "");
+    gh_config_load(&ide->gh_cfg, "AmigaBasic_github.cfg");
+    snprintf(ide->gh_status_msg, sizeof(ide->gh_status_msg), "Not connected");
     ide_layout(ide);
     if (st->line_count == 0) {
         ab_prog_append_line(st, "");
@@ -288,19 +291,19 @@ static void draw_basic_line(GfxContext *g, int x, int y, const char *s, int max_
 static void draw_toolbar(IdeState *ide, const IdeColors *c)
 {
     static const char * const labels[] = {
-        "New", "Open", "Save", "Run", "Step", "Stop", "Find", "Vars", "Out", "Help"
+        "New", "Open", "Save", "Run", "Step", "Stop", "Find", "Vars", "Out", "GitHub", "Help"
     };
     GfxContext *g = ide->gfx;
     int i, x = 4;
     gfx_fill_rect_raw(g, 0, 0, g->width, ide->toolbar_h, c->bg_toolbar);
     gfx_hline_raw(g, 0, ide->toolbar_h - 1, g->width, c->border);
-    for (i = 0; i < 10; ++i) {
-        int bw = (int)strlen(labels[i]) * 8 + 10;
+    for (i = 0; i < 11; ++i) {
+        int bw = (int)strlen(labels[i]) * 8 + 8;
         if (x + bw >= g->width - 2) break;
         gfx_fill_rect_raw(g, x, 2, bw, ide->toolbar_h - 5, c->bg_btn);
         gfx_rect_raw(g, x, 2, bw, ide->toolbar_h - 5, c->border);
-        gfx_draw_text_raw(g, x + 5, 4, labels[i], c->fg_btn, 0, 0);
-        x += bw + 4;
+        gfx_draw_text_raw(g, x + 4, 4, labels[i], c->fg_btn, 0, 0);
+        x += bw + 3;
     }
 }
 
@@ -323,12 +326,15 @@ static void draw_dialog(IdeState *ide, const IdeColors *c)
     gfx_fill_rect_raw(g, dx + 1, dy + 1, dw - 2, 12, c->bg_titlebar);
 
     switch (ide->dialog) {
-    case IDE_DLG_OPEN:  snprintf(title, sizeof(title), "Open BASIC Program"); break;
-    case IDE_DLG_SAVE:  snprintf(title, sizeof(title), "Save BASIC Program As"); break;
-    case IDE_DLG_FIND:  snprintf(title, sizeof(title), "Find Text"); break;
-    case IDE_DLG_VARS:  snprintf(title, sizeof(title), "Variables Watch"); break;
-    case IDE_DLG_HELP:  snprintf(title, sizeof(title), "AmigaBasic Quick Reference"); break;
-    case IDE_DLG_ABOUT: snprintf(title, sizeof(title), "About AmigaBasic 1.0"); break;
+    case IDE_DLG_OPEN:      snprintf(title, sizeof(title), "Open BASIC Program"); break;
+    case IDE_DLG_SAVE:      snprintf(title, sizeof(title), "Save BASIC Program As"); break;
+    case IDE_DLG_FIND:      snprintf(title, sizeof(title), "Find Text"); break;
+    case IDE_DLG_VARS:      snprintf(title, sizeof(title), "Variables Watch"); break;
+    case IDE_DLG_HELP:      snprintf(title, sizeof(title), "AmigaBasic Quick Reference"); break;
+    case IDE_DLG_ABOUT:     snprintf(title, sizeof(title), "About AmigaBasic 1.0"); break;
+    case IDE_DLG_GH_CFG:    snprintf(title, sizeof(title), "GitHub Configuration"); break;
+    case IDE_DLG_GH_BROWSE: snprintf(title, sizeof(title), "GitHub Browse / Pull"); break;
+    case IDE_DLG_GH_PUSH:   snprintf(title, sizeof(title), "GitHub Push / Commit"); break;
     default: title[0] = '\0'; break;
     }
     gfx_draw_text_raw(g, dx + 6, dy + 3, title, c->fg_title, 0, 0);
@@ -389,6 +395,7 @@ static void draw_dialog(IdeState *ide, const IdeColors *c)
             "Ctrl+N New   Ctrl+O Open   Ctrl+S Save",
             "Ctrl+F Find  Ctrl+B Toggle Breakpoint",
             "Ctrl+X/C/V   Cut/Copy/Paste Line",
+            "Ctrl+G GH Pull  Ctrl+P GH Push  Ctrl+K GH Cfg",
             "Ctrl+T Theme Ctrl+Q Quit IDE",
             "Structured: SUB/FUNCTION, SELECT CASE,",
             "  DO/LOOP, IF/ELSEIF/END IF, CONST,",
@@ -405,11 +412,76 @@ static void draw_dialog(IdeState *ide, const IdeColors *c)
         gfx_draw_text_raw(g, dx + 12, dy + 26, "AmigaBasic 1.0 (MC68060 + FPU)", c->fg_kw, 0, 0);
         gfx_draw_text_raw(g, dx + 12, dy + 42, "Microsoft AmigaBASIC (1985) +", c->fg_text, 0, 0);
         gfx_draw_text_raw(g, dx + 12, dy + 54, "HiSoft BASIC Professional Extensions", c->fg_text, 0, 0);
-        gfx_draw_text_raw(g, dx + 12, dy + 72, "Native RTG (CyberGraphX) & AGA screens", c->fg_dim, 0, 0);
+        gfx_draw_text_raw(g, dx + 12, dy + 72, "RTG/AGA + AHI + Narrator + GitHub", c->fg_dim, 0, 0);
         gfx_draw_text_raw(g, dx + 12, dy + 86, "IEEE 754 68060-safe math engine", c->fg_dim, 0, 0);
         gfx_draw_text_raw(g, dx + 12, dy + 102, "Mode:", c->fg_dim, 0, 0);
         gfx_draw_text_raw(g, dx + 60, dy + 102, g->mode_desc, c->fg_num, 0, 0);
         gfx_draw_text_raw(g, dx + 8, dy + dh - 14, "Press Esc or Enter to close", c->fg_dim, 0, 0);
+    } else if (ide->dialog == IDE_DLG_GH_CFG) {
+        static const char * const flabels[4] = { "Repo (o/r):", "Branch:", "Path:", "Token(PAT):" };
+        char masked[160];
+        for (i = 0; i < 4; ++i) {
+            int yy = dy + 28 + i * 28;
+            const char *val = "";
+            if (i == 0) val = ide->gh_cfg.repo;
+            else if (i == 1) val = ide->gh_cfg.branch;
+            else if (i == 2) val = ide->gh_cfg.remote_path;
+            else {
+                size_t tl = strlen(ide->gh_cfg.token), k;
+                if (tl >= sizeof(masked)) tl = sizeof(masked) - 1;
+                for (k = 0; k < tl; ++k) masked[k] = '*';
+                masked[tl] = '\0';
+                val = masked;
+            }
+            gfx_draw_text_raw(g, dx + 10, yy + 2, flabels[i], c->fg_text, 0, 0);
+            gfx_fill_rect_raw(g, dx + 106, yy, dw - 118, 13, c->bg_editor);
+            gfx_rect_raw(g, dx + 106, yy, dw - 118, 13,
+                         i == ide->gh_field ? c->fg_kw : c->border);
+            gfx_draw_text_raw(g, dx + 110, yy + 2, val, c->fg_text, 0, 0);
+        }
+        gfx_draw_text_raw(g, dx + 10, dy + 148, ide->gh_status_msg, c->fg_dim, 0, 0);
+        gfx_draw_text_raw(g, dx + 8, dy + dh - 14, "Tab/Up/Dn: Field   Enter: Save   Esc: Cancel", c->fg_dim, 0, 0);
+    } else if (ide->dialog == IDE_DLG_GH_BROWSE) {
+        int rows = (dh - 50) / 10;
+        char hdr[160];
+        int total = ide->gh_count + (ide->gh_dir[0] ? 1 : 0);
+        snprintf(hdr, sizeof(hdr), "%.30s @ %.12s / %.24s",
+                 ide->gh_cfg.repo[0] ? ide->gh_cfg.repo : "(no repo)",
+                 ide->gh_cfg.branch, ide->gh_dir);
+        gfx_draw_text_raw(g, dx + 8, dy + 18, hdr, c->fg_kw, 0, 0);
+        for (i = 0; i < rows && i < total; ++i) {
+            int yy = dy + 32 + i * 10;
+            char line[120];
+            if (i == ide->gh_sel) gfx_fill_rect_raw(g, dx + 6, yy - 1, dw - 12, 10, c->bg_curline);
+            if (ide->gh_dir[0] && i == 0) {
+                snprintf(line, sizeof(line), "[DIR] ..");
+            } else {
+                int idx = ide->gh_dir[0] ? (i - 1) : i;
+                snprintf(line, sizeof(line), "%s%s",
+                         ide->gh_items[idx].is_dir ? "[DIR] " : "      ",
+                         ide->gh_items[idx].name);
+            }
+            gfx_draw_text_raw(g, dx + 8, yy, line, c->fg_text, 0, 0);
+        }
+        if (total == 0) {
+            gfx_draw_text_raw(g, dx + 10, dy + 40, "(empty or press C to Configure)", c->fg_dim, 0, 0);
+        }
+        gfx_draw_text_raw(g, dx + 8, dy + dh - 14, "Enter: Open/Pull  Up/Dn: Move  C: Cfg  Esc: Close", c->fg_dim, 0, 0);
+    } else if (ide->dialog == IDE_DLG_GH_PUSH) {
+        gfx_draw_text_raw(g, dx + 10, dy + 30, "Remote Path:", c->fg_text, 0, 0);
+        gfx_fill_rect_raw(g, dx + 114, dy + 28, dw - 126, 13, c->bg_editor);
+        gfx_rect_raw(g, dx + 114, dy + 28, dw - 126, 13,
+                     ide->gh_field == 0 ? c->fg_kw : c->border);
+        gfx_draw_text_raw(g, dx + 118, dy + 30, ide->gh_push_path, c->fg_text, 0, 0);
+
+        gfx_draw_text_raw(g, dx + 10, dy + 60, "Commit Msg:", c->fg_text, 0, 0);
+        gfx_fill_rect_raw(g, dx + 114, dy + 58, dw - 126, 13, c->bg_editor);
+        gfx_rect_raw(g, dx + 114, dy + 58, dw - 126, 13,
+                     ide->gh_field == 1 ? c->fg_kw : c->border);
+        gfx_draw_text_raw(g, dx + 118, dy + 60, ide->gh_commit_msg, c->fg_text, 0, 0);
+
+        gfx_draw_text_raw(g, dx + 10, dy + 94, ide->gh_status_msg, c->fg_dim, 0, 0);
+        gfx_draw_text_raw(g, dx + 8, dy + dh - 14, "Tab: Field   Enter: Commit & Push   Esc: Cancel", c->fg_dim, 0, 0);
     }
 }
 
@@ -695,8 +767,131 @@ static void ide_do_action(IdeState *ide, int action_id)
     case 402: ide->theme = (ide->theme + 1) % 3; break;
     case 501: ide_open_dialog(ide, IDE_DLG_HELP); break;
     case 502: ide_open_dialog(ide, IDE_DLG_ABOUT); break;
+    case 601: /* GitHub Configure */
+        ide_commit_edit_buf(ide);
+        ide->gh_field = 0;
+        ide->dialog = IDE_DLG_GH_CFG;
+        break;
+    case 602: { /* GitHub Browse / Pull */
+        char err[160];
+        ide_commit_edit_buf(ide);
+        if (!ide->gh_cfg.repo[0]) {
+            ide->gh_field = 0;
+            ide->dialog = IDE_DLG_GH_CFG;
+            snprintf(ide->gh_status_msg, sizeof(ide->gh_status_msg), "Enter owner/repo first");
+            break;
+        }
+        ide->gh_count = 0;
+        ide->gh_sel = 0;
+        if (gh_list_contents(&ide->gh_cfg, ide->gh_dir, "AmigaBasic-IDE/1.0",
+                             ide->gh_items, GH_MAX_ITEMS, &ide->gh_count,
+                             err, sizeof(err)) < 0) {
+            snprintf(ide->gh_status_msg, sizeof(ide->gh_status_msg), "%.150s", err);
+            ide_console_append(ide, "GitHub: ", 8);
+            ide_console_append(ide, err, strlen(err));
+            ide_console_append(ide, "\n", 1);
+        } else {
+            snprintf(ide->gh_status_msg, sizeof(ide->gh_status_msg), "%d items", ide->gh_count);
+            ide->dialog = IDE_DLG_GH_BROWSE;
+        }
+        break;
+    }
+    case 603: /* GitHub Push / Commit */
+        ide_commit_edit_buf(ide);
+        if (!ide->gh_cfg.repo[0]) {
+            ide->gh_field = 0;
+            ide->dialog = IDE_DLG_GH_CFG;
+            snprintf(ide->gh_status_msg, sizeof(ide->gh_status_msg), "Enter owner/repo & token first");
+            break;
+        }
+        if (ide->gh_cfg.remote_path[0]) {
+            snprintf(ide->gh_push_path, sizeof(ide->gh_push_path), "%s", ide->gh_cfg.remote_path);
+        } else if (ide->ab->current_file[0]) {
+            snprintf(ide->gh_push_path, sizeof(ide->gh_push_path), "%.255s", ide->ab->current_file);
+        } else {
+            snprintf(ide->gh_push_path, sizeof(ide->gh_push_path), "program.bas");
+        }
+        snprintf(ide->gh_commit_msg, sizeof(ide->gh_commit_msg), "Update from AmigaBasic IDE");
+        ide->gh_field = 0;
+        ide->dialog = IDE_DLG_GH_PUSH;
+        break;
+    case 604: { /* GitHub Test Connection */
+        char sum[160], err[160];
+        if (gh_test_connection(&ide->gh_cfg, "AmigaBasic-IDE/1.0",
+                               sum, sizeof(sum), err, sizeof(err)) == 0) {
+            snprintf(ide->gh_status_msg, sizeof(ide->gh_status_msg), "%.150s", sum);
+            ide_console_append(ide, "GitHub OK: ", 11);
+            ide_console_append(ide, sum, strlen(sum));
+            ide_console_append(ide, "\n", 1);
+        } else {
+            snprintf(ide->gh_status_msg, sizeof(ide->gh_status_msg), "%.150s", err);
+            ide_console_append(ide, "GitHub Err: ", 12);
+            ide_console_append(ide, err, strlen(err));
+            ide_console_append(ide, "\n", 1);
+        }
+        break;
+    }
+    case 605: { /* GitHub Status */
+        char mask[48], msg[512];
+        gh_mask_token(ide->gh_cfg.token, mask, sizeof(mask));
+        snprintf(msg, sizeof(msg), "GH repo=%s branch=%s token=%s status=%s\n",
+                 ide->gh_cfg.repo[0] ? ide->gh_cfg.repo : "(none)",
+                 ide->gh_cfg.branch, mask, ide->gh_status_msg);
+        ide_console_append(ide, msg, strlen(msg));
+        break;
+    }
     default: break;
     }
+}
+
+static void gh_load_pulled_text(IdeState *ide, const char *text, const char *remote_path, const char *sha)
+{
+    const char *p = text ? text : "";
+    ab_prog_clear(ide->ab);
+    while (*p) {
+        char line[AB_MAX_LINE_LEN + 1];
+        size_t i = 0;
+        while (*p && *p != '\n' && *p != '\r' && i + 1 < sizeof(line)) line[i++] = *p++;
+        line[i] = '\0';
+        if (*p == '\r') p++;
+        if (*p == '\n') p++;
+        ab_prog_append_line(ide->ab, line);
+    }
+    if (ide->ab->line_count == 0) ab_prog_append_line(ide->ab, "");
+    snprintf(ide->ab->current_file, sizeof(ide->ab->current_file), "%.511s", remote_path);
+    snprintf(ide->gh_cfg.remote_path, sizeof(ide->gh_cfg.remote_path), "%.255s", remote_path);
+    if (sha) snprintf(ide->gh_cfg.last_sha, sizeof(ide->gh_cfg.last_sha), "%.63s", sha);
+    ide->ab->dirty = 0;
+    ide->cur_line = 0;
+    ide->cur_col = 0;
+    ide->err_line = -1;
+    ide_sync_edit_buf_from_line(ide);
+    gh_config_save(&ide->gh_cfg, "AmigaBasic_github.cfg");
+}
+
+static char *gh_serialize_program(const AbState *ab, size_t *out_len)
+{
+    size_t i, cap = 256, len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) return NULL;
+    buf[0] = '\0';
+    for (i = 0; i < ab->line_count; ++i) {
+        const char *txt = ab->lines[i].text ? ab->lines[i].text : "";
+        size_t tl = strlen(txt);
+        if (len + tl + 2 >= cap) {
+            size_t ncap = (len + tl + 2) * 2;
+            char *tmp = (char *)realloc(buf, ncap);
+            if (!tmp) { free(buf); return NULL; }
+            buf = tmp;
+            cap = ncap;
+        }
+        memcpy(buf + len, txt, tl);
+        len += tl;
+        buf[len++] = '\n';
+    }
+    buf[len] = '\0';
+    if (out_len) *out_len = len;
+    return buf;
 }
 
 static int handle_dialog_key(IdeState *ide, int key)
@@ -704,6 +899,126 @@ static int handle_dialog_key(IdeState *ide, int key)
     if (key == 27) { ide->dialog = IDE_DLG_NONE; return 1; }
     if (ide->dialog == IDE_DLG_VARS || ide->dialog == IDE_DLG_HELP || ide->dialog == IDE_DLG_ABOUT) {
         if (key == '\r' || key == '\n' || key == ' ') ide->dialog = IDE_DLG_NONE;
+        return 1;
+    }
+    if (ide->dialog == IDE_DLG_GH_CFG) {
+        char *fbuf = NULL;
+        size_t fcap = 0;
+        if (key == '\t' || key == GFX_KEY_DOWN) { ide->gh_field = (ide->gh_field + 1) % 4; return 1; }
+        if (key == GFX_KEY_UP) { ide->gh_field = (ide->gh_field + 3) % 4; return 1; }
+        if (key == '\r' || key == '\n') {
+            if (!ide->gh_cfg.branch[0]) snprintf(ide->gh_cfg.branch, sizeof(ide->gh_cfg.branch), "main");
+            gh_config_save(&ide->gh_cfg, "AmigaBasic_github.cfg");
+            snprintf(ide->gh_status_msg, sizeof(ide->gh_status_msg), "Config saved");
+            ide_console_append(ide, "GitHub config saved.\n", 21);
+            ide->dialog = IDE_DLG_NONE;
+            return 1;
+        }
+        if (ide->gh_field == 0) { fbuf = ide->gh_cfg.repo; fcap = sizeof(ide->gh_cfg.repo); }
+        else if (ide->gh_field == 1) { fbuf = ide->gh_cfg.branch; fcap = sizeof(ide->gh_cfg.branch); }
+        else if (ide->gh_field == 2) { fbuf = ide->gh_cfg.remote_path; fcap = sizeof(ide->gh_cfg.remote_path); }
+        else { fbuf = ide->gh_cfg.token; fcap = sizeof(ide->gh_cfg.token); }
+        if (key == '\b' || key == 127) {
+            size_t l = strlen(fbuf);
+            if (l > 0) fbuf[l - 1] = '\0';
+        } else if (key >= 32 && key < 127) {
+            size_t l = strlen(fbuf);
+            if (l + 1 < fcap) { fbuf[l] = (char)key; fbuf[l + 1] = '\0'; }
+        }
+        return 1;
+    }
+    if (ide->dialog == IDE_DLG_GH_BROWSE) {
+        int total = ide->gh_count + (ide->gh_dir[0] ? 1 : 0);
+        if (key == 'c' || key == 'C') { ide->gh_field = 0; ide->dialog = IDE_DLG_GH_CFG; return 1; }
+        if (key == GFX_KEY_UP && ide->gh_sel > 0) { ide->gh_sel--; return 1; }
+        if (key == GFX_KEY_DOWN && ide->gh_sel + 1 < total) { ide->gh_sel++; return 1; }
+        if ((key == '\r' || key == '\n') && total > 0) {
+            char err[160];
+            if (ide->gh_dir[0] && ide->gh_sel == 0) {
+                char *sl = strrchr(ide->gh_dir, '/');
+                if (sl) *sl = '\0';
+                else ide->gh_dir[0] = '\0';
+                ide->gh_sel = 0;
+                gh_list_contents(&ide->gh_cfg, ide->gh_dir, "AmigaBasic-IDE/1.0",
+                                 ide->gh_items, GH_MAX_ITEMS, &ide->gh_count, err, sizeof(err));
+                return 1;
+            }
+            {
+                int idx = ide->gh_dir[0] ? (ide->gh_sel - 1) : ide->gh_sel;
+                if (idx >= 0 && idx < ide->gh_count) {
+                    if (ide->gh_items[idx].is_dir) {
+                        snprintf(ide->gh_dir, sizeof(ide->gh_dir), "%.255s", ide->gh_items[idx].path);
+                        ide->gh_sel = 0;
+                        gh_list_contents(&ide->gh_cfg, ide->gh_dir, "AmigaBasic-IDE/1.0",
+                                         ide->gh_items, GH_MAX_ITEMS, &ide->gh_count, err, sizeof(err));
+                    } else {
+                        char *text = NULL, sha[64];
+                        size_t tlen = 0;
+                        if (gh_pull_file(&ide->gh_cfg, ide->gh_items[idx].path, "AmigaBasic-IDE/1.0",
+                                         &text, &tlen, sha, sizeof(sha), err, sizeof(err)) == 0 && text) {
+                            gh_load_pulled_text(ide, text, ide->gh_items[idx].path, sha);
+                            free(text);
+                            snprintf(ide->gh_status_msg, sizeof(ide->gh_status_msg),
+                                     "Pulled %.120s", ide->gh_items[idx].name);
+                            ide_console_append(ide, "GitHub pulled: ", 15);
+                            ide_console_append(ide, ide->gh_items[idx].path, strlen(ide->gh_items[idx].path));
+                            ide_console_append(ide, "\n", 1);
+                            ide->dialog = IDE_DLG_NONE;
+                        } else {
+                            snprintf(ide->gh_status_msg, sizeof(ide->gh_status_msg), "%.150s", err);
+                            ide_console_append(ide, "GitHub Pull Err: ", 17);
+                            ide_console_append(ide, err, strlen(err));
+                            ide_console_append(ide, "\n", 1);
+                        }
+                    }
+                }
+            }
+            return 1;
+        }
+        return 1;
+    }
+    if (ide->dialog == IDE_DLG_GH_PUSH) {
+        char *fbuf = (ide->gh_field == 0) ? ide->gh_push_path : ide->gh_commit_msg;
+        size_t fcap = (ide->gh_field == 0) ? sizeof(ide->gh_push_path) : sizeof(ide->gh_commit_msg);
+        if (key == '\t' || key == GFX_KEY_UP || key == GFX_KEY_DOWN) {
+            ide->gh_field = !ide->gh_field;
+            return 1;
+        }
+        if (key == '\r' || key == '\n') {
+            size_t plen = 0;
+            char *src = gh_serialize_program(ide->ab, &plen);
+            char new_sha[64], err[160];
+            if (src && gh_push_file(&ide->gh_cfg, ide->gh_push_path, src, plen,
+                                    ide->gh_commit_msg,
+                                    strcmp(ide->gh_push_path, ide->gh_cfg.remote_path) == 0 ? ide->gh_cfg.last_sha : "",
+                                    "AmigaBasic-IDE/1.0",
+                                    new_sha, sizeof(new_sha), err, sizeof(err)) == 0) {
+                snprintf(ide->gh_cfg.remote_path, sizeof(ide->gh_cfg.remote_path), "%.255s", ide->gh_push_path);
+                if (new_sha[0]) snprintf(ide->gh_cfg.last_sha, sizeof(ide->gh_cfg.last_sha), "%.63s", new_sha);
+                snprintf(ide->ab->current_file, sizeof(ide->ab->current_file), "%.511s", ide->gh_push_path);
+                ide->ab->dirty = 0;
+                gh_config_save(&ide->gh_cfg, "AmigaBasic_github.cfg");
+                snprintf(ide->gh_status_msg, sizeof(ide->gh_status_msg), "Pushed OK");
+                ide_console_append(ide, "GitHub pushed: ", 15);
+                ide_console_append(ide, ide->gh_push_path, strlen(ide->gh_push_path));
+                ide_console_append(ide, "\n", 1);
+                ide->dialog = IDE_DLG_NONE;
+            } else {
+                snprintf(ide->gh_status_msg, sizeof(ide->gh_status_msg), "%.150s", err);
+                ide_console_append(ide, "GitHub Push Err: ", 17);
+                ide_console_append(ide, err, strlen(err));
+                ide_console_append(ide, "\n", 1);
+            }
+            free(src);
+            return 1;
+        }
+        if (key == '\b' || key == 127) {
+            size_t l = strlen(fbuf);
+            if (l > 0) fbuf[l - 1] = '\0';
+        } else if (key >= 32 && key < 127) {
+            size_t l = strlen(fbuf);
+            if (l + 1 < fcap) { fbuf[l] = (char)key; fbuf[l + 1] = '\0'; }
+        }
         return 1;
     }
     if (key == GFX_KEY_UP && ide->dir_sel > 0) { ide->dir_sel--; return 1; }
@@ -765,13 +1080,13 @@ int ide_handle_event(IdeState *ide, const GfxEvent *ev)
 
     if (ev->type == GFX_EVT_MOUSE_DOWN) {
         if (ev->y < ide->toolbar_h) {
-            static const int acts[10] = { 101, 102, 103, 301, 302, 303, 204, 305, 306, 501 };
-            static const char * const lbls[10] = { "New","Open","Save","Run","Step","Stop","Find","Vars","Out","Help" };
+            static const int acts[11] = { 101, 102, 103, 301, 302, 303, 204, 305, 306, 602, 501 };
+            static const char * const lbls[11] = { "New","Open","Save","Run","Step","Stop","Find","Vars","Out","GitHub","Help" };
             int i, x = 4;
-            for (i = 0; i < 10; ++i) {
-                int bw = (int)strlen(lbls[i]) * 8 + 10;
+            for (i = 0; i < 11; ++i) {
+                int bw = (int)strlen(lbls[i]) * 8 + 8;
                 if (ev->x >= x && ev->x < x + bw) { ide_do_action(ide, acts[i]); ide_render(ide); return 1; }
-                x += bw + 4;
+                x += bw + 3;
             }
         } else if (ev->y >= ide->split_y) {
             ide->focus_console = 1;
@@ -810,6 +1125,9 @@ int ide_handle_event(IdeState *ide, const GfxEvent *ev)
         if (ch == 's' || ev->key == 19) { ide_do_action(ide, 103); ide_render(ide); return 1; }
         if (ch == 'f' || ev->key == 6)  { ide_do_action(ide, 204); ide_render(ide); return 1; }
         if (ch == 'b' || ev->key == 2)  { ide_do_action(ide, 304); ide_render(ide); return 1; }
+        if (ch == 'g' || ev->key == 7)  { ide_do_action(ide, 602); ide_render(ide); return 1; }
+        if (ch == 'p' || ev->key == 16) { ide_do_action(ide, 603); ide_render(ide); return 1; }
+        if (ch == 'k' || ev->key == 11) { ide_do_action(ide, 601); ide_render(ide); return 1; }
         if (ch == 'x' || ev->key == 24) { ide_do_action(ide, 201); ide_render(ide); return 1; }
         if (ch == 'c' || ev->key == 3)  { ide_do_action(ide, 202); ide_render(ide); return 1; }
         if (ch == 'v' || ev->key == 22) { ide_do_action(ide, 203); ide_render(ide); return 1; }

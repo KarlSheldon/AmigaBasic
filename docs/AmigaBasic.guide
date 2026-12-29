@@ -29,7 +29,12 @@ highlighting, red breakpoint gutter, auto-indent, and 3 themes.
 
 Keys: F1 Help, F5 Run, F6 Variables, F8 Step, F10 Output, Tab Switch Pane,
 Ctrl+N/O/S File, Ctrl+X/C/V Line Edit, Ctrl+F Find, Ctrl+B Breakpoint,
+Ctrl+G GitHub Pull, Ctrl+P GitHub Push, Ctrl+K GitHub Config,
 Ctrl+T Theme, Ctrl+Q Quit.
+
+GitHub uses REST API v3 over bsdsocket.library v4+ and AmiSSL v5/v4 (opened
+lazily on demand). Token is read from GITHUB_TOKEN/GH_TOKEN or configured in
+GitHub -> Configure... (saved to ENVARC:AmigaBasic_github.cfg or S:).
 @endnode
 
 @node LANG "Language Overview"

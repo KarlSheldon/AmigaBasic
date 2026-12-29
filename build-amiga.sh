@@ -20,6 +20,7 @@ else
         -D__AMIGA__ -noixemul \
         src/math68060.c \
         src/audio.c \
+        src/github.c \
         src/error.c \
         src/lexer.c \
         src/program.c \

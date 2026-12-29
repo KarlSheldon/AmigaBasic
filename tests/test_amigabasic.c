@@ -3,6 +3,7 @@
 #include "../src/gfx.h"
 #include "../src/ide.h"
 #include "../src/math68060.h"
+#include "../src/github.h"
 
 extern int    host_beep_count;
 extern int    host_sound_count;
@@ -423,6 +424,214 @@ static void test_audio_and_speech(void)
     CHECK(strstr(host_say_last_ph, "HEHLOW") != NULL, "TRANSLATE$ produced phonemes");
 }
 
+static char mock_last_method[16];
+static char mock_last_path[512];
+static char mock_last_body[4096];
+static char mock_last_token[160];
+
+static int mock_gh_http(const char *method, const char *host, const char *path,
+                        const char *token, const char *user_agent,
+                        const char *body, size_t body_len,
+                        int *out_status, char **out_body, size_t *out_body_len,
+                        char *err, size_t errcap)
+{
+    const char *resp = "{}";
+    int status = 200;
+    (void)host; (void)user_agent; (void)err; (void)errcap;
+    snprintf(mock_last_method, sizeof(mock_last_method), "%s", method ? method : "");
+    snprintf(mock_last_path, sizeof(mock_last_path), "%s", path ? path : "");
+    snprintf(mock_last_token, sizeof(mock_last_token), "%s", token ? token : "");
+    if (body && body_len > 0) {
+        size_t n = body_len < sizeof(mock_last_body) - 1 ? body_len : sizeof(mock_last_body) - 1;
+        memcpy(mock_last_body, body, n);
+        mock_last_body[n] = '\0';
+    } else {
+        mock_last_body[0] = '\0';
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/user") == 0) {
+        resp = "{\"login\":\"karltest\"}";
+    } else if (strcmp(method, "GET") == 0 && strncmp(path, "/repos/karl/demo?", 17) == 0) {
+        resp = "{\"full_name\":\"karl/demo\",\"default_branch\":\"main\"}";
+    } else if (strcmp(method, "GET") == 0 && strcmp(path, "/repos/karl/demo") == 0) {
+        resp = "{\"full_name\":\"karl/demo\",\"default_branch\":\"main\"}";
+    } else if (strcmp(method, "GET") == 0 && strncmp(path, "/repos/karl/demo/contents?", 26) == 0) {
+        /* Intentionally return file before dir to verify sorting */
+        resp = "["
+               "{\"name\":\"hello.bas\",\"path\":\"hello.bas\",\"type\":\"file\",\"size\":24,\"sha\":\"abc123\"},"
+               "{\"name\":\"examples\",\"path\":\"examples\",\"type\":\"dir\",\"size\":0,\"sha\":\"dir999\"}"
+               "]";
+    } else if (strcmp(method, "GET") == 0 && strncmp(path, "/repos/karl/demo/contents/hello.bas", 35) == 0) {
+        /* "PRINT \"HI\"\nEND\n" base64 with embedded newline */
+        resp = "{\"name\":\"hello.bas\",\"sha\":\"abc123\",\"encoding\":\"base64\","
+               "\"content\":\"UFJJTlQg\\nIkhJIg\\r\\n==\"}";
+    } else if (strcmp(method, "GET") == 0 && strncmp(path, "/repos/karl/demo/contents/new.bas", 33) == 0) {
+        status = 404;
+        resp = "{\"message\":\"Not Found\"}";
+    } else if (strcmp(method, "GET") == 0 && strncmp(path, "/repos/karl/demo/contents/existing.bas", 38) == 0) {
+        resp = "{\"name\":\"existing.bas\",\"sha\":\"oldsha99\"}";
+    } else if (strcmp(method, "PUT") == 0 && strncmp(path, "/repos/karl/demo/contents/", 26) == 0) {
+        status = 200;
+        resp = "{\"content\":{\"sha\":\"newsha42\"}}";
+    } else {
+        status = 404;
+        resp = "{\"message\":\"Unhandled\"}";
+    }
+
+    *out_status = status;
+    *out_body_len = strlen(resp);
+    *out_body = (char *)malloc(*out_body_len + 1);
+    if (!*out_body) return -1;
+    memcpy(*out_body, resp, *out_body_len + 1);
+    return 0;
+}
+
+static void test_github_integration(void)
+{
+    const char *src = "PRINT \"Hi\"\nEND\n";
+    char *b64 = NULL, *chunked = NULL, *pulled = NULL;
+    uint8_t *dec = NULL;
+    size_t b64_len = 0, dec_len = 0, chunk_len = 0, pulled_len = 0;
+    char esc[64], val[64], mask[64], summary[160], sha[64], err[160];
+    GhConfig cfg, loaded;
+    GhEntry items[8];
+    int count = 0;
+
+    /* Base64 round-trip & whitespace stripping */
+    CHECK(gh_base64_encode((const uint8_t *)src, strlen(src), &b64, &b64_len) == 0 && b64 != NULL,
+          "gh_base64_encode succeeds");
+    CHECK(gh_base64_decode(b64, b64_len, &dec, &dec_len) == 0 &&
+          dec_len == strlen(src) && memcmp(dec, src, dec_len) == 0,
+          "gh_base64_decode round-trip");
+    free(b64); free(dec); b64 = NULL; dec = NULL;
+    {
+        const char *ws_b64 = "SGVs\r\nbG8g\nV29y\nbGQh";
+        CHECK(gh_base64_decode(ws_b64, strlen(ws_b64), &dec, &dec_len) == 0 &&
+              dec_len == 12 && memcmp(dec, "Hello World!", 12) == 0,
+              "gh_base64_decode strips CR/LF");
+        free(dec); dec = NULL;
+    }
+
+    /* JSON escape & extract */
+    gh_json_escape("a\"b\\c\nd", esc, sizeof(esc));
+    CHECK(strcmp(esc, "a\\\"b\\\\c\\nd") == 0, "gh_json_escape escapes quotes/backslash/newline");
+    CHECK(gh_json_extract_string("{\"msg\":\"line1\\n\\\"q\\\"\"}", "msg", val, sizeof(val)) == 0 &&
+          strcmp(val, "line1\n\"q\"") == 0, "gh_json_extract_string unescapes");
+
+    /* Chunked HTTP decoding */
+    {
+        const char *raw = "5\r\nHello\r\n7\r\n World!\r\n0\r\n\r\n";
+        CHECK(gh_decode_chunked(raw, strlen(raw), &chunked, &chunk_len) == 0 &&
+              chunk_len == 12 && memcmp(chunked, "Hello World!", 12) == 0,
+              "gh_decode_chunked decodes chunks");
+        free(chunked);
+    }
+
+    /* Mask token & config save/load */
+    gh_mask_token("", mask, sizeof(mask));
+    CHECK(strcmp(mask, "(none)") == 0, "gh_mask_token empty");
+    gh_mask_token("ghp_1234567890abcdef", mask, sizeof(mask));
+    CHECK(strcmp(mask, "********cdef") == 0,
+          "gh_mask_token masks secret");
+
+    gh_config_init(&cfg, "karl/demo");
+    snprintf(cfg.branch, sizeof(cfg.branch), "main");
+    snprintf(cfg.remote_path, sizeof(cfg.remote_path), "hello.bas");
+    snprintf(cfg.token, sizeof(cfg.token), "ghp_testtoken123456");
+    CHECK(gh_config_save(&cfg, "ab_test_gh.cfg") == 0, "gh_config_save");
+    gh_config_init(&loaded, "");
+    CHECK(gh_config_load(&loaded, "ab_test_gh.cfg") == 0 &&
+          strcmp(loaded.repo, "karl/demo") == 0 &&
+          strcmp(loaded.token, "ghp_testtoken123456") == 0,
+          "gh_config_load round-trip");
+    remove(".ab_test_gh.cfg");
+
+    /* Mocked REST API calls */
+    gh_set_http_fn(mock_gh_http);
+    CHECK(gh_test_connection(&cfg, "AmigaBasic-IDE/1.0", summary, sizeof(summary), err, sizeof(err)) == 0 &&
+          strstr(summary, "karltest") != NULL, "gh_test_connection authenticated");
+    {
+        GhConfig pub = cfg;
+        pub.token[0] = '\0';
+        CHECK(gh_test_connection(&pub, "AmigaBasic-IDE/1.0", summary, sizeof(summary), err, sizeof(err)) == 0 &&
+              strstr(summary, "karl/demo") != NULL, "gh_test_connection public repo");
+    }
+
+    CHECK(gh_list_contents(&cfg, "", "AmigaBasic-IDE/1.0", items, 8, &count, err, sizeof(err)) == 0 &&
+          count == 2 && items[0].is_dir == 1 && strcmp(items[0].name, "examples") == 0 &&
+          items[1].is_dir == 0 && strcmp(items[1].name, "hello.bas") == 0,
+          "gh_list_contents sorts dirs before files");
+
+    CHECK(gh_pull_file(&cfg, "hello.bas", "AmigaBasic-IDE/1.0", &pulled, &pulled_len,
+                       sha, sizeof(sha), err, sizeof(err)) == 0 &&
+          strcmp(sha, "abc123") == 0 && strncmp(pulled, "PRINT \"HI\"", 10) == 0,
+          "gh_pull_file decodes base64 content & sha");
+    free(pulled);
+
+    CHECK(gh_push_file(&cfg, "new.bas", "PRINT 1\n", 8, "create", "",
+                       "AmigaBasic-IDE/1.0", sha, sizeof(sha), err, sizeof(err)) == 0 &&
+          strcmp(mock_last_method, "PUT") == 0 &&
+          strstr(mock_last_body, "\"sha\"") == NULL &&
+          strcmp(sha, "newsha42") == 0,
+          "gh_push_file creates new file without sha");
+
+    CHECK(gh_push_file(&cfg, "existing.bas", "PRINT 2\n", 8, "update", "",
+                       "AmigaBasic-IDE/1.0", sha, sizeof(sha), err, sizeof(err)) == 0 &&
+          strcmp(mock_last_method, "PUT") == 0 &&
+          strstr(mock_last_body, "oldsha99") != NULL &&
+          strcmp(sha, "newsha42") == 0,
+          "gh_push_file auto-probes sha on update");
+
+    /* IDE end-to-end GitHub dialogs (Browse/Pull + Push + Config) */
+    {
+        AbState *st = ab_create();
+        GfxContext *g = gfx_create(640, 480, 8);
+        IdeState ide;
+        GfxEvent ev;
+        gfx_plat_open(g, GFX_DISPLAY_RTG, 640, 480, 8, 1, "GH Test", NULL, 0);
+        ide_init_state(&ide, st, g);
+        ide.gh_cfg = cfg;
+        /* Open Browse dialog via menu 602 */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = GFX_EVT_MENU; ev.menu_id = 602;
+        ide_handle_event(&ide, &ev);
+        CHECK(ide.dialog == IDE_DLG_GH_BROWSE && ide.gh_count == 2, "IDE opens GH browse");
+        /* Move to hello.bas (index 1) and pull with Enter */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = GFX_EVT_KEY; ev.key = GFX_KEY_DOWN;
+        ide_handle_event(&ide, &ev);
+        ev.key = '\r';
+        ide_handle_event(&ide, &ev);
+        CHECK(ide.dialog == IDE_DLG_NONE && st->line_count >= 1 &&
+              strstr(st->lines[0].text, "PRINT \"HI\"") != NULL,
+              "IDE GH pull loads editor buffer");
+        /* Open Push dialog via menu 603 and press Enter */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = GFX_EVT_MENU; ev.menu_id = 603;
+        ide_handle_event(&ide, &ev);
+        CHECK(ide.dialog == IDE_DLG_GH_PUSH, "IDE opens GH push");
+        memset(&ev, 0, sizeof(ev));
+        ev.type = GFX_EVT_KEY; ev.key = '\r';
+        ide_handle_event(&ide, &ev);
+        CHECK(ide.dialog == IDE_DLG_NONE && strcmp(mock_last_method, "PUT") == 0 &&
+              strstr(mock_last_path, "hello.bas") != NULL &&
+              strstr(mock_last_body, "abc123") != NULL,
+              "IDE GH push sends PUT with pulled sha");
+        /* Open Config dialog via Ctrl+K */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = GFX_EVT_KEY; ev.key = 'k'; ev.mods = GFX_MOD_CTRL;
+        ide_handle_event(&ide, &ev);
+        CHECK(ide.dialog == IDE_DLG_GH_CFG, "IDE Ctrl+K opens GH config");
+        ide_render(&ide);
+        gfx_plat_close(g);
+        gfx_destroy(g);
+        ab_destroy(st);
+        remove(".AmigaBasic_github.cfg");
+    }
+
+    gh_set_http_fn(NULL);
+}
+
 int main(void)
 {
     ab_sys_init();
@@ -436,6 +645,7 @@ int main(void)
     test_mandelbrot_example();
     test_ide_render();
     test_audio_and_speech();
+    test_github_integration();
     ab_sys_shutdown();
 
     printf("AmigaBasic host tests: %d run, %d failed\n", tests_run, tests_failed);
