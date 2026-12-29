@@ -29,7 +29,7 @@ Both host and Amiga 68060 builds completed with ZERO errors and ZERO warnings.
 
 Binary Identities (SHA-256)
 ---------------------------
-bedee9d2d7bd6a653971d6061d7d1e075c25f0e6dc201934c82421b2ef1aee24  build/amiga/AmigaBasic (248K)
+2f8c695302550f153965b6fb8ff9b29ee8e70b8b4f939dd149c40dbff8d6f291  build/amiga/AmigaBasic (248K)
 661602ec55c7c297dd005136f3461704f74723acd904d18f3854d888e255dd0f  build/amiga/AmigaBasic.info (1.1K)
 
 Static Binary Verification

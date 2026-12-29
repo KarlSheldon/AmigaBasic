@@ -750,7 +750,7 @@ void ide_render(IdeState *ide)
                  g->mode_desc, ide->cur_line + 1, ide->cur_col + 1,
                  (unsigned long)ide->ab->line_count,
                  ide->focus_console ? "IMMEDIATE" : "EDITOR");
-        gfx_draw_text_raw(g, 4, sy + 3, status, c.fg_title, 0, 0);
+        gfx_draw_text_raw(g, 4, sy + 3, status, c.fg_btn, 0, 0);
     }
 
     if (ide->dialog != IDE_DLG_NONE) draw_dialog(ide, &c);
